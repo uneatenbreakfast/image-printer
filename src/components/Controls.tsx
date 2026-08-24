@@ -121,8 +121,10 @@ interface ControlsProps {
   loadComprehensiveTemplate: (template: ComprehensiveTemplate) => void;
   deleteComprehensiveTemplate: (name: string) => void;
   // Drive handlers
-  onSaveToDrive: () => Promise<void>;
+  onSaveToDrive: (slotName: string) => Promise<void>;
   onLoadFromDrive: () => Promise<{ saved: boolean }>;
+  onListDriveSlots?: () => Promise<{ ok: boolean; slots: { name: string; savedAt?: string }[]; error?: string }>;
+  onSetLoadSlot?: (name: string) => void;
   driveStatus: "idle" | "saving" | "loading" | "error";
 }
 
@@ -171,6 +173,8 @@ const Controls: React.FC<ControlsProps> = ({
   // Drive handlers
   onSaveToDrive,
   onLoadFromDrive,
+  onListDriveSlots,
+  onSetLoadSlot,
   driveStatus,
 }) => {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
@@ -211,6 +215,12 @@ const Controls: React.FC<ControlsProps> = ({
   const [saJsonInput, setSaJsonInput] = useState<string>('');
   const [fileIdInput, setFileIdInput] = useState<string>(getDriveFileId());
   const [configMsg, setConfigMsg] = useState<string>('');
+  const [saveSlotName, setSaveSlotName] = useState<string>(
+    localStorage.getItem('imagePrinter.lastSaveSlot') || 'default'
+  );
+  const [showLoadModal, setShowLoadModal] = useState<boolean>(false);
+  const [loadSlots, setLoadSlots] = useState<{ name: string; savedAt?: string }[]>([]);
+  const [loadModalError, setLoadModalError] = useState<string>('');
 
   const saFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -340,12 +350,27 @@ const Controls: React.FC<ControlsProps> = ({
               )}
             </div>
             <div style={{ display: 'flex', gap: '10px', marginBottom: '10px' }}>
+            </div>
+            <label style={{ fontSize: '0.85em', display: 'block', marginTop: '8px' }}>
+              Save slot:
+            </label>
+            <input
+              type="text"
+              value={saveSlotName}
+              onChange={(e) => setSaveSlotName(e.target.value)}
+              placeholder="slot name, e.g. project-a"
+              style={{ fontSize: '0.85em', width: '100%' }}
+            />
+            <div style={{ display: 'flex', gap: '10px', margin: '10px 0' }}>
               <button
                 onClick={async () => {
+                  const slot = saveSlotName.trim();
+                  if (!slot) { setDriveResult('Error: enter a slot name'); return; }
+                  localStorage.setItem('imagePrinter.lastSaveSlot', slot);
                   setDriveResult('Saving...');
                   try {
-                    await onSaveToDrive();
-                    setDriveResult(`Saved at ${new Date().toLocaleTimeString()}`);
+                    await onSaveToDrive(slot);
+                    setDriveResult(`Saved "${slot}" at ${new Date().toLocaleTimeString()}`);
                   } catch (e: any) {
                     setDriveResult(`Error: ${e.message}`);
                   }
@@ -357,24 +382,105 @@ const Controls: React.FC<ControlsProps> = ({
               </button>
               <button
                 onClick={async () => {
-                  setDriveResult('Loading...');
+                  setLoadModalError('');
+                  setShowLoadModal(true);
                   try {
-                    const result = await onLoadFromDrive();
-                    setDriveResult(
-                      result.saved
-                        ? 'Loaded successfully'
-                        : 'No data found in Drive',
-                    );
+                    const res = onListDriveSlots ? await onListDriveSlots() : { ok: false as const, slots: [], error: 'unavailable' };
+                    if (!res.ok) { setLoadModalError(res.error || 'Failed to list saves'); setLoadSlots([]); return; }
+                    setLoadSlots(res.slots);
                   } catch (e: any) {
-                    setDriveResult(`Error: ${e.message}`);
+                    setLoadModalError(e.message);
                   }
                 }}
                 disabled={driveStatus === 'loading'}
                 style={{ flex: 1 }}
               >
-                {driveStatus === 'loading' ? 'Loading…' : 'Load from Drive'}
+                Load from Drive
               </button>
             </div>
+
+            {showLoadModal && (
+              <div
+                role="dialog"
+                aria-label="Select a save to load"
+                onClick={() => setShowLoadModal(false)}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(0,0,0,0.6)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: 1000,
+                }}
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    background: '#2b2b2b',
+                    color: '#eee',
+                    borderRadius: '8px',
+                    padding: '16px',
+                    minWidth: '320px',
+                    maxWidth: '480px',
+                    maxHeight: '70vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    border: '1px solid #555',
+                  }}
+                >
+                  <div style={{ fontWeight: 'bold', marginBottom: '4px' }}>Select a save to load</div>
+                  {loadModalError && (
+                    <div style={{ color: '#ef4444', fontSize: '0.85em' }}>{loadModalError}</div>
+                  )}
+                  {!loadModalError && loadSlots.length === 0 && (
+                    <div style={{ color: '#888', fontStyle: 'italic' }}>No saves found in Drive.</div>
+                  )}
+                  <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {loadSlots.map((slot) => (
+                      <button
+                        key={slot.name}
+                        onClick={async () => {
+                          onSetLoadSlot?.(slot.name);
+                          setDriveResult('Loading...');
+                          setShowLoadModal(false);
+                          try {
+                            const result = await onLoadFromDrive();
+                            setDriveResult(
+                              result.saved
+                                ? `Loaded "${slot.name}"`
+                                : `No data found for "${slot.name}"`,
+                            );
+                          } catch (e: any) {
+                            setDriveResult(`Error: ${e.message}`);
+                          }
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '8px 10px',
+                          background: '#3a3a3a',
+                          border: '1px solid #555',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          color: 'inherit',
+                        }}
+                      >
+                        <div>{slot.name}</div>
+                        {slot.savedAt && (
+                          <div style={{ fontSize: '0.75em', color: '#999' }}>
+                            {new Date(slot.savedAt).toLocaleString()}
+                          </div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                  <button onClick={() => setShowLoadModal(false)} style={{ marginTop: '4px' }}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             {driveResult && (
               <div style={{
                 fontSize: '0.85em',

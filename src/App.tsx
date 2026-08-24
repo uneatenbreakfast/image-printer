@@ -9,7 +9,7 @@ import {
   imagePrinterTemplatesDefault,
   imagePrinterComprehensiveTemplatesDefaults
 } from "./defaultTemplates";
-import { driveRead, driveWrite } from "./drive";
+import { driveReadSlot, driveWriteSlot, driveListSlots } from "./drive";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
 const PRINT_ASPECT_RATIO_HEIGHT = 400;
@@ -926,8 +926,9 @@ setActiveState(prev => ({
   // State to force editor re-render after print
   const [printVersion, setPrintVersion] = useState(0);
 
-  // ---- Google Drive save/load ----
-  const handleSaveToDrive = useCallback(async () => {
+  // ---- Google Drive save/load (named slots) ----
+  const lastLoadedSlotRef = useRef<string | null>(null);
+  const handleSaveToDrive = useCallback(async (slotName: string) => {
     setDriveStatus("saving");
     try {
       // Collect all state — the full picture with images
@@ -937,7 +938,7 @@ setActiveState(prev => ({
         editorStates,
         _savedAt: new Date().toISOString(),
       };
-      const result = await driveWrite(stateToSave);
+      const result = await driveWriteSlot(slotName, stateToSave);
       if (!result.ok) {
         throw new Error(result.error || "Unknown write error");
       }
@@ -948,10 +949,19 @@ setActiveState(prev => ({
     }
   }, [layoutMode, canvasMargins, editorStates]);
 
+  /** List available save slots (for the Load modal). */
+  const handleListDriveSlots = useCallback(async () => {
+    return driveListSlots();
+  }, []);
+
   const handleLoadFromDrive = useCallback(async (): Promise<{ saved: boolean }> => {
     setDriveStatus("loading");
     try {
-      const result = await driveRead();
+      if (!lastLoadedSlotRef.current) {
+        setDriveStatus("idle");
+        return { saved: false };
+      }
+      const result = await driveReadSlot(lastLoadedSlotRef.current);
       if (!result.saved || !result.data) {
         setDriveStatus("idle");
         return { saved: false };
@@ -1390,6 +1400,8 @@ setActiveState(prev => ({
           // Drive handlers
           onSaveToDrive={handleSaveToDrive}
           onLoadFromDrive={handleLoadFromDrive}
+          onListDriveSlots={handleListDriveSlots}
+          onSetLoadSlot={(name: string) => { lastLoadedSlotRef.current = name; }}
           driveStatus={driveStatus}
         />
       </div>

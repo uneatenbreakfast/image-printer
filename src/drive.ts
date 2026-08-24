@@ -4,6 +4,7 @@
 const LS_KEY_SA = "imagePrinter.serviceAccountJson";
 const LS_KEY_FILE_ID = "imagePrinter.driveFileId";
 const SCOPE = "https://www.googleapis.com/auth/drive";
+import { extractSlots, mergeSlotIntoPayload, makeSlotState } from "./driveSlots";
 
 // Default working Drive file ID (prefilled when none stored in localStorage)
 const DEFAULT_FILE_ID = "1Sf7TYXBT7Oghfms4U3diKjzRvjvDY2Ge";
@@ -182,6 +183,11 @@ export async function driveRead(): Promise<DriveReadResult> {
 }
 
 export async function driveWrite(state: any): Promise<DriveWriteResult> {
+  return driveWriteRaw(state);
+}
+
+// Raw whole-file write (used internally for read-modify-write of slots).
+async function driveWriteRaw(payload: any): Promise<DriveWriteResult> {
   const sa = getServiceAccount();
   if (!sa) return { ok: false, error: "Service account not configured" };
   const fileId = getDriveFileId();
@@ -189,7 +195,7 @@ export async function driveWrite(state: any): Promise<DriveWriteResult> {
 
   try {
     const token = await getAccessToken(sa);
-    const body = JSON.stringify(state, null, 2);
+    const body = JSON.stringify(payload, null, 2);
     const res = await driveFetch(
       token,
       `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
@@ -207,4 +213,72 @@ export async function driveWrite(state: any): Promise<DriveWriteResult> {
   } catch (e: any) {
     return { ok: false, error: e.message };
   }
+}
+
+/** Read the full remote payload (all slots). */
+export async function driveReadRaw(): Promise<DriveReadResult> {
+  return driveRead();
+}
+
+/**
+ * List save slots available in the Drive file.
+ * Returns names + saved timestamps. Empty list = nothing saved (or no file).
+ */
+export interface SlotInfo {
+  name: string;
+  savedAt?: string;
+}
+
+export async function driveListSlots(): Promise<{
+  ok: boolean;
+  slots: SlotInfo[];
+  error?: string;
+}> {
+  const result = await driveRead();
+  if (!result.saved) {
+    // 404 / empty file = no saves yet, which is a valid empty slot list.
+    if (result.error) return { ok: false, slots: [], error: result.error };
+    return { ok: true, slots: [] };
+  }
+  const slots = extractSlots(result.data);
+  return {
+    ok: true,
+    slots: Object.keys(slots)
+      .sort()
+      .map(name => ({
+        name,
+        savedAt:
+          slots[name]?._savedAt ||
+          slots[name]?.slots?.[name]?._savedAt, // defensive; legacy shapes
+      })),
+  };
+}
+
+/**
+ * Save state into a named slot. Read-modify-write so other slots survive.
+ */
+export async function driveWriteSlot(
+  slotName: string,
+  state: any
+): Promise<DriveWriteResult> {
+  const existing = await driveRead();
+  let currentPayload: any = null;
+  if (existing.saved) currentPayload = existing.data;
+  else if (existing.error && !/404|not configured|not set/i.test(existing.error)) {
+    return { ok: false, error: existing.error };
+  }
+  const payload = mergeSlotIntoPayload(currentPayload, slotName, makeSlotState(state, slotName));
+  return driveWriteRaw(payload);
+}
+
+/** Read one named slot's state. */
+export async function driveReadSlot(
+  slotName: string
+): Promise<DriveReadResult> {
+  const result = await driveRead();
+  if (!result.saved || !result.data) return { saved: false };
+  const slots = extractSlots(result.data);
+  const state = slots[slotName];
+  if (!state) return { saved: false };
+  return { saved: true, data: state };
 }
