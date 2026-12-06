@@ -42,6 +42,15 @@ const PRINT_ASPECT_RATIO_HEIGHT = 400;
 const PRINT_PORTRAIT_WIDTH = 400;
 const PRINT_PORTRAIT_HEIGHT = 600;
 
+/**
+ * The one QR encoder.
+ *
+ * Both the "Add QR code" button and the page API use it, so the correction
+ * level and the size cannot drift apart between the two paths.
+ */
+const encodeQr = (content: string) =>
+  QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: 100 });
+
 const initialEditorState: EditorState = {
   imageDataUrl: null,
   borderColor: "#000000",
@@ -492,10 +501,7 @@ setActiveState(prev => ({
         return;
       }
       try {
-        const qrDataUrl = await QRCode.toDataURL(url, {
-          errorCorrectionLevel: "H",
-          width: 100,
-        });
+        const qrDataUrl = await encodeQr(url);
         setActiveState((prev) => {
           const newQrCode: QrCodeElement = {
             id: `qrcode-${prev.qrCodes.length}-${Date.now()}`,
@@ -949,12 +955,6 @@ setActiveState(prev => ({
   // Ticket counter: only the newest apply call may write the page.
   const applySequence = useRef(createApplySequence());
 
-  const encodeQr = useCallback(
-    (content: string) =>
-      QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: 100 }),
-    [],
-  );
-
   const applyPageSpec = useCallback(
     async (input: unknown): Promise<ApplyResult> => {
       const result = await applyInSequence(
@@ -990,7 +990,7 @@ setActiveState(prev => ({
       console.info("[imagePrinter] apply", result);
       return result;
     },
-    [comprehensiveTemplates, encodeQr, layoutMode],
+    [comprehensiveTemplates, layoutMode],
   );
 
   const currentSpec = useCallback(() => {

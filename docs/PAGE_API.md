@@ -48,6 +48,7 @@ The call answers:
 ```json
 {
   "ok": true,
+  "superseded": false,
   "errors": [],
   "warnings": [],
   "applied": {
@@ -154,6 +155,13 @@ path, for example:
 
 The rest of the valid spec still applies. `ok` is `true` only when `errors` is
 empty. Read `errors` before you claim the page is set.
+
+A newer call can start before an older one finishes. The older call writes
+nothing: its result carries `"superseded": true` and a warning, and `applied`
+describes the page it resolved, not the page on screen. Read `superseded`
+before you claim the page is set, and never read `applied` as proof that the
+write happened. The panel shows "Not applied. A newer apply call replaced this
+one." for such a result.
 
 ## Limits
 

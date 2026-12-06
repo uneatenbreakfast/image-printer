@@ -536,6 +536,13 @@ export function mergeEditorState(
 
 export interface ApplyResult {
   ok: boolean;
+  /**
+   * True when a newer apply call started before this one could write.
+   *
+   * `applied` still describes the page this call resolved, but nothing was
+   * written, so the result must never read as "Applied".
+   */
+  superseded?: boolean;
   errors: string[];
   warnings: string[];
   applied: {
@@ -549,13 +556,25 @@ export interface ApplyResult {
 }
 
 /**
+ * Warning a superseded apply reports. It lives here, beside the result shape,
+ * so both the resolver and `applyResultMessage` can name it without importing
+ * each other.
+ */
+export const SUPERSEDED_WARNING =
+  "a newer apply call replaced this one, so nothing here was written";
+
+/**
  * One sentence that tells the user what the last apply did.
  *
  * An apply with problems still writes the values it could read, so the panel
- * must not claim "Not applied" when the page changed.
+ * must not claim "Not applied" when the page changed. The reverse also holds:
+ * an apply that was replaced wrote nothing, so it must not claim "Applied".
  */
 export function applyResultMessage(result: ApplyResult): string {
   const cards = result.applied.cards.length;
+  if (result.superseded || result.warnings.includes(SUPERSEDED_WARNING)) {
+    return "Not applied. A newer apply call replaced this one.";
+  }
   if (result.ok) {
     return cards > 0 ? `Applied to ${cards} card(s).` : "Applied.";
   }

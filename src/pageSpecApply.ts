@@ -24,11 +24,14 @@ import { ALL_SLOTS } from "./types";
 import {
   DEFAULT_MARGINS,
   LAYOUT_SLOTS,
+  SUPERSEDED_WARNING,
   mergeEditorState,
   normalizePageSpec,
   type ApplyResult,
   type NormalizedEditor,
 } from "./pageSpec";
+
+export { SUPERSEDED_WARNING };
 
 /** Fetch an image and return a data URL. Pushes a warning when it cannot. */
 export type InlineImageFn = (source: string, warnings: string[]) => Promise<string>;
@@ -126,13 +129,6 @@ function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
 
 export { statesFromTemplate };
 
-/**
- * Warning a superseded apply reports. It is a constant, not a literal in the
- * React component, so a test can name it.
- */
-export const SUPERSEDED_WARNING =
-  "a newer apply call replaced this one, so nothing here was written";
-
 /** One apply call's ticket. `isCurrent()` says whether a newer call has started. */
 export interface ApplySequenceTicket {
   id: number;
@@ -161,9 +157,13 @@ export function createApplySequence(): ApplySequence {
   };
 }
 
-/** The result a superseded apply reports: its own result, plus the warning. */
+/** The result a superseded apply reports: its own plan, the warning, and a flag. */
 export function supersededResult(result: ApplyResult): ApplyResult {
-  return { ...result, warnings: [...result.warnings, SUPERSEDED_WARNING] };
+  return {
+    ...result,
+    superseded: true,
+    warnings: [...result.warnings, SUPERSEDED_WARNING],
+  };
 }
 
 /**

@@ -15,6 +15,7 @@ import {
   statesAfterCommit,
   statesFromTemplate,
   SUPERSEDED_WARNING,
+  supersededResult,
   type PageSpecCommit,
 } from "../src/pageSpecApply";
 import type {
@@ -314,6 +315,17 @@ describe("applyResultMessage", () => {
     expect(applyResultMessage(make(true, [], []))).toBe("Applied.");
     expect(applyResultMessage(make(true, ["top-left"], []))).toBe("Applied to 1 card(s).");
   });
+
+  it("says not applied when a newer apply replaced this one", () => {
+    // The older call resolved a full page, but the commit never ran, so the
+    // result must not read as "Applied to 4 card(s)."
+    const resolved = make(true, ["top-left", "top-right", "bottom-left", "bottom-right"], []);
+    const superseded = supersededResult(resolved);
+    expect(superseded.superseded).toBe(true);
+    expect(applyResultMessage(superseded)).toBe(
+      "Not applied. A newer apply call replaced this one.",
+    );
+  });
 });
 
 describe("buildSpecUrl", () => {
@@ -498,5 +510,10 @@ describe("applyInSequence", () => {
     // The older call reports its own result and says it wrote nothing.
     expect(superseded.applied.layoutMode).toBe("2x3");
     expect(superseded.warnings).toContain(SUPERSEDED_WARNING);
+    expect(superseded.superseded).toBe(true);
+    expect(applyResultMessage(superseded)).toBe(
+      "Not applied. A newer apply call replaced this one.",
+    );
+    expect(applyResultMessage(newer)).toBe("Applied to 4 card(s).");
   });
 });
