@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { applyResultMessage } from "../pageSpec";
+import { applyResultMessage, applyResultView } from "../pageSpec";
 import type { ApplyResult, SpecUrlResult } from "../pageSpec";
 
 interface SpecPanelProps {
@@ -192,27 +192,40 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
               {message}
             </div>
           )}
-          {result && result.errors.length > 0 && (
-            <ul style={{ color: "#b91c1c", fontSize: "0.8em", paddingLeft: "1.2em" }}>
-              {result.errors.map((error) => (
-                <li key={error}>{error}</li>
-              ))}
-            </ul>
-          )}
-          {result && result.warnings.length > 0 && (
-            <ul style={{ color: "#92400e", fontSize: "0.8em", paddingLeft: "1.2em" }}>
-              {result.warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
-          )}
-          {result && result.ok && result.applied.template && (
-            <div style={{ fontSize: "0.8em", color: "#166534" }}>
-              Template "{result.applied.template}" ·{" "}
-              {result.applied.images} image(s) · {result.applied.texts} text(s) ·{" "}
-              {result.applied.qrCodes} QR code(s)
-            </div>
-          )}
+          {result && <SpecResultBlock result={result} />}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * The errors, the warnings and the green applied summary of one apply result.
+ *
+ * Kept as a named component so a test can render it and check what a superseded
+ * result shows, without a DOM or a click.
+ */
+export const SpecResultBlock: React.FC<{ result: ApplyResult }> = ({ result }) => {
+  const view = applyResultView(result);
+  return (
+    <div data-testid="spec-result">
+      {result.errors.length > 0 && (
+        <ul style={{ color: "#b91c1c", fontSize: "0.8em", paddingLeft: "1.2em" }}>
+          {result.errors.map((error) => (
+            <li key={error}>{error}</li>
+          ))}
+        </ul>
+      )}
+      {view.warnings.length > 0 && (
+        <ul style={{ color: "#92400e", fontSize: "0.8em", paddingLeft: "1.2em" }}>
+          {view.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      )}
+      {view.summary && (
+        <div data-testid="spec-result-summary" style={{ fontSize: "0.8em", color: "#166534" }}>
+          {view.summary}
         </div>
       )}
     </div>

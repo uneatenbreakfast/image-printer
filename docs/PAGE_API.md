@@ -161,7 +161,8 @@ nothing: its result carries `"superseded": true` and a warning, and `applied`
 describes the page it resolved, not the page on screen. Read `superseded`
 before you claim the page is set, and never read `applied` as proof that the
 write happened. The panel shows "Not applied. A newer apply call replaced this
-one." for such a result.
+one." for such a result, it hides the green applied summary, and it prints the
+supersede warning once, in that sentence.
 
 ## Limits
 

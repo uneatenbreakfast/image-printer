@@ -2,9 +2,12 @@ import { describe, it, expect, vi } from "vitest";
 import { imagePrinterComprehensiveTemplatesDefaults } from "../src/defaultTemplates";
 import {
   applyResultMessage,
+  applyResultView,
   buildSpecUrl,
   MAX_SPEC_URL_LENGTH,
   decodeSpecParam,
+  isSuperseded,
+  wasWritten,
   type ApplyResult,
 } from "../src/pageSpec";
 import {
@@ -325,6 +328,61 @@ describe("applyResultMessage", () => {
     expect(applyResultMessage(superseded)).toBe(
       "Not applied. A newer apply call replaced this one.",
     );
+  });
+
+  it("counts a result as written only when it applied and was not replaced", () => {
+    const full: ApplyResult = {
+      ok: true,
+      errors: [],
+      warnings: [],
+      applied: {
+        layoutMode: "4cards-portrait",
+        cards: ["top-left", "top-right", "bottom-left", "bottom-right"],
+        template: "instax-3",
+        images: 4,
+        texts: 0,
+        qrCodes: 0,
+      },
+    };
+    expect(wasWritten(full)).toBe(true);
+    expect(isSuperseded(full)).toBe(false);
+
+    const replaced = supersededResult(full);
+    // `ok` is true, so `ok` alone would claim a write that never happened.
+    expect(replaced.ok).toBe(true);
+    expect(isSuperseded(replaced)).toBe(true);
+    expect(wasWritten(replaced)).toBe(false);
+
+    // A result that carries only the warning, no flag, is still a replacement.
+    expect(wasWritten({ ...full, warnings: [SUPERSEDED_WARNING] })).toBe(false);
+    // An apply with problems also did not finish cleanly.
+    expect(wasWritten({ ...full, ok: false })).toBe(false);
+  });
+
+  it("shows no green summary for a replaced apply, and its warning only once", () => {
+    const full = make(true, ["top-left", "top-right", "bottom-left", "bottom-right"], []);
+    full.applied.template = "instax-3";
+    full.applied.images = 4;
+    full.applied.qrCodes = 1;
+    full.warnings = ["top-right: could not inline https://x.test/b.jpg"];
+
+    expect(applyResultView(full)).toEqual({
+      warnings: ["top-right: could not inline https://x.test/b.jpg"],
+      summary: 'Template "instax-3" · 4 image(s) · 0 text(s) · 1 QR code(s)',
+    });
+
+    const replaced = supersededResult(full);
+    const view = applyResultView(replaced);
+    // The result sentence already says the apply was replaced, so the summary
+    // must not contradict it and the warning must not repeat it.
+    expect(view.summary).toBeNull();
+    expect(view.warnings).toEqual(["top-right: could not inline https://x.test/b.jpg"]);
+    expect(view.warnings).not.toContain(SUPERSEDED_WARNING);
+    expect(applyResultMessage(replaced)).toBe("Not applied. A newer apply call replaced this one.");
+  });
+
+  it("shows no summary when the template was not set", () => {
+    expect(applyResultView(make(true, ["top-left"], [])).summary).toBeNull();
   });
 });
 

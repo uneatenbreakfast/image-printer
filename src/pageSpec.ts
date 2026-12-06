@@ -564,6 +564,28 @@ export const SUPERSEDED_WARNING =
   "a newer apply call replaced this one, so nothing here was written";
 
 /**
+ * True when a newer apply replaced this one, so nothing was written.
+ *
+ * `superseded` is the flag the resolver sets. The warning is also checked,
+ * because a result built before the flag existed carries only the warning.
+ */
+export function isSuperseded(result: ApplyResult): boolean {
+  return result.superseded === true || result.warnings.includes(SUPERSEDED_WARNING);
+}
+
+/**
+ * True when this apply wrote the page.
+ *
+ * `ok` alone is not enough: a superseded apply resolved a full plan, so it is
+ * `ok`, but `applyInSequence` refused to commit it. Every place that reports a
+ * write — the result sentence and the applied summary — asks this function, so
+ * they cannot tell different stories.
+ */
+export function wasWritten(result: ApplyResult): boolean {
+  return result.ok && !isSuperseded(result);
+}
+
+/**
  * One sentence that tells the user what the last apply did.
  *
  * An apply with problems still writes the values it could read, so the panel
@@ -572,7 +594,7 @@ export const SUPERSEDED_WARNING =
  */
 export function applyResultMessage(result: ApplyResult): string {
   const cards = result.applied.cards.length;
-  if (result.superseded || result.warnings.includes(SUPERSEDED_WARNING)) {
+  if (isSuperseded(result)) {
     return "Not applied. A newer apply call replaced this one.";
   }
   if (result.ok) {
@@ -582,6 +604,30 @@ export function applyResultMessage(result: ApplyResult): string {
     return `Not applied. ${result.errors.length} error(s) below.`;
   }
   return `Applied to ${cards} card(s) with ${result.errors.length} problem(s) — the page changed. See below.`;
+}
+
+/**
+ * The result block of the panel: its warnings and the green applied summary.
+ *
+ * The summary is `null` unless the page was written, so a superseded apply
+ * cannot show a green "Template ... · N image(s)" line under a "Not applied"
+ * sentence. The superseded warning is dropped from `warnings` because the
+ * sentence already carries it.
+ */
+export function applyResultView(result: ApplyResult): {
+  warnings: string[];
+  summary: string | null;
+} {
+  const applied = result.applied;
+  return {
+    warnings: isSuperseded(result)
+      ? result.warnings.filter((warning) => warning !== SUPERSEDED_WARNING)
+      : result.warnings,
+    summary:
+      wasWritten(result) && applied.template
+        ? `Template "${applied.template}" · ${applied.images} image(s) · ${applied.texts} text(s) · ${applied.qrCodes} QR code(s)`
+        : null,
+  };
 }
 
 /** Snapshot the app state as a spec, so a caller can read and edit it. */
