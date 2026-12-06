@@ -164,12 +164,17 @@ empty. Read `errors` before you claim the page is set.
   `data:` images is several MB and no browser or chat app keeps such a link.
   Host the JSON and use `?specUrl=` for those pages.
 - `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
-  from the browser.
+  from the browser. That fetch gives up after 20 s (`REMOTE_SPEC_TIMEOUT_MS`,
+  the same deadline as a picture download), so a host that accepts the
+  connection and never answers cannot leave the page unbuilt.
 - A link the app cannot use is reported, not ignored: a `?page=` value that is
-  not base64url JSON, or a `?specUrl=` value that is not `http(s)`, logs one
-  `[imagePrinter]` error and applies nothing. `specSourceFor` in
-  `src/pageSpec.ts` makes that decision, and tests cover all four cases
-  (nothing, inline, remote, broken).
+  not base64url JSON, a `?specUrl=` value that is not `http(s)`, a spec file
+  that answers 404, CORS-blocked or not JSON, or a spec that fails to apply —
+  each one opens the "AI / API setup (JSON)" panel with the reason in a red
+  notice, and logs one `[imagePrinter]` error. `loadPageSpecFromSearch` in
+  `src/specBootstrap.ts` makes the decision and the load, `loadRemoteSpec` in
+  `src/remoteSpec.ts` owns the deadline, and tests cover nothing, inline,
+  remote, 404, not-JSON, broken-value and a host that never answers.
 - A card that the chosen layout does not show is still stored, and a warning is
   returned.
 - A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a

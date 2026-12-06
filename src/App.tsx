@@ -19,8 +19,8 @@ import type {
 } from "./types";
 import {
   API_HELP,
+  applyResultMessage,
   buildSpecUrl as buildSpecLink,
-  specSourceFor,
   stateToPageSpec,
   type ApplyResult,
 } from "./pageSpec";
@@ -34,6 +34,7 @@ import {
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
 import { inlineImageAsDataUrl } from "./inlineImage";
+import { loadPageSpecFromSearch } from "./specBootstrap";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -82,6 +83,11 @@ function App() {
   });
 
   const [driveStatus, setDriveStatus] = useState<"idle" | "saving" | "loading" | "error">("idle");
+
+  // One notice for a page-spec link that did not load. The spec panel opens
+  // with this message, so a broken `?page=` value or a dead `?specUrl=` host is
+  // visible to the person who opened the link, not only in the console.
+  const [specNotice, setSpecNotice] = useState<string | null>(null);
 
   // Browser fullscreen state + toggle
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1033,31 +1039,31 @@ setActiveState(prev => ({
 
   // Load a page spec from the URL once, so a shared link opens ready to print.
   // The decision (nothing / inline / remote / broken) comes from
-  // `specSourceFor`, which is unit-tested; this effect only acts on it.
+  // `specSourceFor`, which is unit-tested; the remote load and its deadline come
+  // from `loadRemoteSpec`. This effect only acts on the answer, and every
+  // failure it can see goes to `specNotice`, so the panel can show it.
   const urlSpecLoaded = useRef(false);
   useEffect(() => {
     if (urlSpecLoaded.current) return;
     urlSpecLoaded.current = true;
-    const source = specSourceFor(window.location.search);
-    if (source.kind === "none") return;
-    if (source.kind === "broken") {
-      console.error(`[imagePrinter] ${source.error}`);
-      return;
-    }
-    if (source.kind === "inline") {
-      void applyPageSpec(source.spec);
-      return;
-    }
-    void fetch(source.url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json() as Promise<unknown>;
-      })
-      .then((spec) => applyPageSpec(spec))
-      .catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        console.error(`[imagePrinter] specUrl ${source.url}: ${reason}`);
+    void loadPageSpecFromSearch(window.location.search).then((bootstrap) => {
+      if (bootstrap.kind === "none") return;
+      if (bootstrap.kind === "failed") {
+        console.error(`[imagePrinter] ${bootstrap.message}`);
+        setSpecNotice(bootstrap.message);
+        return;
+      }
+      void applyPageSpec(bootstrap.spec).then((result) => {
+        if (result.ok && result.errors.length === 0) return;
+        const label =
+          bootstrap.from === "remote"
+            ? "The spec file was not fully applied."
+            : "The link's spec was not fully applied.";
+        const problem = `${label} ${applyResultMessage(result)} ${result.errors.join(" ")}`.trim();
+        console.error(`[imagePrinter] ${problem}`);
+        setSpecNotice(problem);
       });
+    });
   }, [applyPageSpec]);
 
   const handlePrint = useReactToPrint({
@@ -1483,6 +1489,8 @@ setActiveState(prev => ({
           getCurrentSpec={currentSpec}
           buildUrl={buildSpecUrl}
           helpText={API_HELP}
+          notice={specNotice}
+          onDismissNotice={() => setSpecNotice(null)}
         />
       </div>
       <div className="editor-panel" ref={editorPanelRef}>

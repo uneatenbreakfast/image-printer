@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { applyResultMessage } from "../pageSpec";
 import type { ApplyResult, SpecUrlResult } from "../pageSpec";
 
@@ -8,6 +8,12 @@ interface SpecPanelProps {
   /** A link, or the reason the spec is too big for one. */
   buildUrl: (spec: unknown) => SpecUrlResult;
   helpText: string;
+  /**
+   * Why a `?page=` or `?specUrl=` link did not apply. `App` owns this state, so
+   * a broken share link is visible here instead of in the console only.
+   */
+  notice?: string | null;
+  onDismissNotice?: () => void;
 }
 
 // The template sets the layout, so no layoutMode is needed here: the images
@@ -32,12 +38,27 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
   getCurrentSpec,
   buildUrl,
   helpText,
+  notice,
+  onDismissNotice,
 }) => {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(EXAMPLE);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ApplyResult | null>(null);
   const [message, setMessage] = useState("");
+  const noticeRef = useRef<HTMLDivElement | null>(null);
+
+  // A failed share link opens the panel, so the message is not hidden behind a
+  // collapsed header.
+  useEffect(() => {
+    if (notice) setOpen(true);
+  }, [notice]);
+
+  // The controls column is taller than the window, so the panel can open below
+  // the fold. Bring the notice into view, or the message is open but unseen.
+  useEffect(() => {
+    if (notice && open) noticeRef.current?.scrollIntoView({ block: "center" });
+  }, [notice, open]);
 
   const handleApply = async () => {
     setBusy(true);
@@ -96,6 +117,33 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
       </h3>
       {open && (
         <div>
+          {notice && (
+            <div
+              ref={noticeRef}
+              role="alert"
+              data-testid="spec-notice"
+              style={{
+                marginBottom: "8px",
+                padding: "8px",
+                border: "1px solid #fca5a5",
+                borderRadius: "4px",
+                background: "#fef2f2",
+                color: "#b91c1c",
+                fontSize: "0.85em",
+              }}
+            >
+              {notice}
+              {onDismissNotice && (
+                <button
+                  type="button"
+                  onClick={onDismissNotice}
+                  style={{ marginLeft: "8px" }}
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
           <p style={{ fontSize: "0.85em", color: "#555", marginTop: 0 }}>
             Paste a page spec to set the template, the settings, the images and
             the text at once. A model can call{" "}
