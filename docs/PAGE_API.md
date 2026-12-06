@@ -66,7 +66,7 @@ The call answers:
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `version` | `1` | Optional. Any other value gives a warning. |
-| `template` | string | Name of a saved comprehensive template. Sets layout, margins and card settings before the rest of the spec applies. Case-insensitive. |
+| `template` | string | Name of a saved comprehensive template. Sets layout, margins and card settings before the rest of the spec applies, so `images[]` fill the template's cards. Case-insensitive. |
 | `layoutMode` | string | `current` (1 card), `2x3` (2 cards), `4cards` (4 cards), `4cards-portrait` (4 cards). Defaults to the template's layout, else the layout on screen. |
 | `canvasMargins` | object | `{ top, bottom, left, right }` in canvas pixels, each `>= 0`. |
 | `images` | string[] | Images for the visible cards, in reading order. |
@@ -118,8 +118,11 @@ QR entry: `content` (or `url`) to encode, **or** a ready `dataUrl`; plus `x`,
 
 ## Images
 
-`images` fills the visible cards in reading order. An explicit
-`editors.<card>.image` wins for that card.
+`images` fills the visible cards in reading order. The card order comes from the
+layout that will be on screen: a `template`'s layout, else `layoutMode`, else the
+layout on screen now. So `{ "template": "instax-3", "images": [a, b, c, d] }`
+fills all four instax cards. An explicit `editors.<card>.image` wins for that
+card.
 
 `http(s)` images are fetched and inlined as data URLs so the print canvas stays
 clean. If the fetch fails (no CORS header, 404, offline) the URL is used as-is
@@ -132,9 +135,9 @@ fail.
 | --- | --- |
 | `imagePrinter.apply(spec)` / `imagePrinter.set(spec)` | Applies the spec. Takes an object or a JSON string. Returns a `Promise` of the result above. |
 | `imagePrinter.get()` | The current page as a spec. Change it, then apply it back. |
-| `imagePrinter.toUrl(spec?)` | Link that opens the app with that spec. Uses the current page when no spec is given. |
+| `imagePrinter.toUrl(spec?)` | Link that opens the app with that spec. Uses the current page when no spec is given. Throws when the spec is too big for a link; see Limits. |
 | `imagePrinter.specFromUrl(url?)` | Reads a spec out of a `?page=` link. |
-| `imagePrinter.listTemplates()` | `{ comprehensive: [...], saved: [...] }` — the names `template` accepts. |
+| `imagePrinter.listTemplates()` | `{ comprehensive: [...] }` — the only names `template` accepts. A saved single-card template is not a page template. |
 | `imagePrinter.reset()` | Clears the page. |
 | `imagePrinter.help()` | Prints a short version of this contract. |
 
@@ -154,8 +157,10 @@ empty. Read `errors` before you claim the page is set.
 
 - Images must be `http(s)`, `data:image/...`, or `blob:` URLs. Other schemes are
   rejected.
-- `?page=` carries the spec in the URL. Large inlined images make long links; use
-  `?specUrl=` for big pages.
+- `?page=` carries the whole spec in the URL. The app refuses a link longer than
+  60,000 characters (`MAX_SPEC_URL_LENGTH`) and says so, because a page with
+  `data:` images is several MB and no browser or chat app keeps such a link.
+  Host the JSON and use `?specUrl=` for those pages.
 - `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
   from the browser.
 - A card that the chosen layout does not show is still stored, and a warning is

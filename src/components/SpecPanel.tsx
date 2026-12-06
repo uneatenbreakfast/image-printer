@@ -1,16 +1,19 @@
 import React, { useState } from "react";
-import type { ApplyResult } from "../pageSpec";
+import { applyResultMessage } from "../pageSpec";
+import type { ApplyResult, SpecUrlResult } from "../pageSpec";
 
 interface SpecPanelProps {
   onApply: (raw: unknown) => Promise<ApplyResult>;
   getCurrentSpec: () => unknown;
-  buildUrl: (spec: unknown) => string;
+  /** A link, or the reason the spec is too big for one. */
+  buildUrl: (spec: unknown) => SpecUrlResult;
   helpText: string;
 }
 
+// The template sets the layout, so no layoutMode is needed here: the images
+// fill the template's four cards.
 const EXAMPLE = `{
   "template": "instax-3",
-  "layoutMode": "4cards-portrait",
   "images": [
     "https://example.com/a.jpg",
     "https://example.com/b.jpg"
@@ -42,11 +45,7 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
     try {
       const applied = await onApply(text);
       setResult(applied);
-      setMessage(
-        applied.ok
-          ? `Applied to ${applied.applied.cards.length} card(s).`
-          : `Not applied. ${applied.errors.length} error(s) below.`,
-      );
+      setMessage(applyResultMessage(applied));
     } catch (error) {
       setResult(null);
       setMessage(error instanceof Error ? error.message : String(error));
@@ -68,7 +67,12 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
       setMessage("The box does not hold valid JSON.");
       return;
     }
-    const url = buildUrl(spec);
+    const built = buildUrl(spec);
+    if (!built.url) {
+      setMessage(built.error ?? "Could not build a link from that spec.");
+      return;
+    }
+    const url = built.url;
     try {
       await navigator.clipboard.writeText(url);
       setMessage("Link copied.");
@@ -97,6 +101,11 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
             the text at once. A model can call{" "}
             <code>window.imagePrinter.apply(spec)</code> or open a link built by{" "}
             <code>imagePrinter.toUrl(spec)</code>.
+          </p>
+          <p style={{ fontSize: "0.85em", color: "#555" }}>
+            A link holds the whole spec, so a page with big inlined images is
+            too big for one. Host the JSON and open{" "}
+            <code>?specUrl=https://…</code> for those pages.
           </p>
           <textarea
             value={text}

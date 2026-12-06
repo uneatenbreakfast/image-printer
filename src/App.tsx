@@ -11,29 +11,21 @@ import {
 } from "./defaultTemplates";
 import { driveReadSlot, driveWriteSlot, driveListSlots } from "./drive";
 import type {
-  CanvasMargins,
   ComprehensiveTemplate,
   EditorState,
-  EditorStates,
-  LayoutMode,
   QrCodeElement,
-  Slot,
   Template,
   TextElement,
 } from "./types";
-import { ALL_SLOTS } from "./types";
-import { DEFAULT_MARGINS, LAYOUT_SLOTS } from "./pageSpec";
 import {
   API_HELP,
+  buildSpecUrl as buildSpecLink,
   decodeSpecParam,
-  encodeSpecParam,
   extractSpecSource,
-  mergeEditorState,
-  normalizePageSpec,
   stateToPageSpec,
   type ApplyResult,
-  type NormalizedEditor,
 } from "./pageSpec";
+import { marginsAfterCommit, resolvePageSpec, statesAfterCommit } from "./pageSpecApply";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -969,175 +961,64 @@ setActiveState(prev => ({
     [],
   );
 
+  const applySeq = useRef(0);
+
+  const encodeQr = useCallback(
+    (content: string) =>
+      QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: 100 }),
+    [],
+  );
+
   const applyPageSpec = useCallback(
     async (input: unknown): Promise<ApplyResult> => {
-      const emptyApplied = {
-        layoutMode: layoutMode,
-        cards: [] as Slot[],
-        template: null,
-        images: 0,
-        texts: 0,
-        qrCodes: 0,
-      };
-      let raw: unknown = input;
-      if (typeof raw === "string") {
-        try {
-          raw = JSON.parse(raw);
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          return {
-            ok: false,
-            errors: [`spec: not valid JSON (${reason})`],
-            warnings: [],
-            applied: emptyApplied,
-          };
-        }
-      }
+      const callId = applySeq.current + 1;
+      applySeq.current = callId;
 
-      const { page, errors, warnings } = normalizePageSpec(raw, {
+      const { result, commit } = await resolvePageSpec({
+        spec: input,
+        templates: comprehensiveTemplates,
+        layoutMode,
+        initialEditorState,
+        inlineImage,
+        encodeQr,
         idPrefix: `api-${Date.now()}`,
       });
 
-      let baseLayout: LayoutMode = layoutMode;
-      let baseMargins: CanvasMargins = { ...canvasMargins };
-      let baseStates: EditorStates = editorStates;
-      let usedTemplate: string | null = null;
-
-      if (page.reset) {
-        baseStates = {
-          "top-left": initialEditorState,
-          "top-right": initialEditorState,
-          "bottom-left": initialEditorState,
-          "bottom-right": initialEditorState,
+      // A newer apply started while this one was fetching: the newer one wins,
+      // so this result is reported but nothing is written.
+      if (callId !== applySeq.current) {
+        return {
+          ...result,
+          warnings: [
+            ...result.warnings,
+            "a newer apply call replaced this one, so nothing here was written",
+          ],
         };
-        baseMargins = { ...DEFAULT_MARGINS };
       }
 
-      if (page.template) {
-        const template = comprehensiveTemplates.find(
-          (candidate) => candidate.name.toLowerCase() === page.template!.toLowerCase(),
-        );
-        if (!template) {
-          errors.push(
-            `template "${page.template}": not found. Known templates: ${comprehensiveTemplates
-              .map((candidate) => candidate.name)
-              .join(", ")}`,
-          );
-        } else {
-          usedTemplate = template.name;
-          baseLayout = template.layoutMode;
-          baseMargins = { ...template.canvasMargins };
-          // Comprehensive templates never store images; they must come from the spec.
-          baseStates = {
-            "top-left": { ...template.editorStates["top-left"], imageDataUrl: null },
-            "top-right": { ...template.editorStates["top-right"], imageDataUrl: null },
-            "bottom-left": { ...template.editorStates["bottom-left"], imageDataUrl: null },
-            "bottom-right": { ...template.editorStates["bottom-right"], imageDataUrl: null },
-          };
-        }
-      }
-
-      const layout = page.layoutMode ?? baseLayout;
-      const visibleSlots = LAYOUT_SLOTS[layout];
-      for (const slot of Object.keys(page.editors) as Slot[]) {
-        if (!visibleSlots.includes(slot)) {
-          warnings.push(
-            `card "${slot}": layout "${layout}" does not show it, so it stays hidden`,
-          );
-        }
-      }
-
-      const resolvedEditors: Partial<Record<Slot, NormalizedEditor>> = {};
-      const qrDataUrlsBySlot: Partial<Record<Slot, Record<string, string>>> = {};
-
-      for (const slot of Object.keys(page.editors) as Slot[]) {
-        const patch: NormalizedEditor = { ...page.editors[slot]! };
-        if (typeof patch.image === "string") {
-          patch.image = await inlineImage(patch.image, warnings);
-        }
-        const qrMap: Record<string, string> = {};
-        if (patch.qrCodes) {
-          for (const qr of patch.qrCodes) {
-            if (qr.dataUrl) {
-              qrMap[qr.id] = qr.dataUrl;
-              continue;
-            }
-            if (!qr.content) continue;
-            try {
-              qrMap[qr.id] = await QRCode.toDataURL(qr.content, {
-                errorCorrectionLevel: "H",
-                width: 100,
-              });
-            } catch {
-              errors.push(`qr "${qr.content}": could not be encoded`);
-            }
-          }
-        }
-        resolvedEditors[slot] = patch;
-        qrDataUrlsBySlot[slot] = qrMap;
-      }
-
-      const nextStates: EditorStates = { ...baseStates };
-      for (const slot of ALL_SLOTS) {
-        const patch = resolvedEditors[slot];
-        if (!patch) continue;
-        nextStates[slot] = mergeEditorState(
-          baseStates[slot],
-          patch,
-          qrDataUrlsBySlot[slot] ?? {},
-        );
-      }
-
-      const nextMargins: CanvasMargins = {
-        ...baseMargins,
-        ...(page.canvasMargins ?? {}),
-      };
-
-      setLayoutMode(layout);
-      setCanvasMargins(nextMargins);
-      setEditorStates(nextStates);
-      if (layout !== "current") setActiveEditor("top-left");
-
-      const cards = Object.keys(page.editors) as Slot[];
-      const images = cards.filter(
-        (slot) => typeof resolvedEditors[slot]?.image === "string",
-      ).length;
-      const texts = cards.reduce(
-        (total, slot) => total + (resolvedEditors[slot]?.texts?.length ?? 0),
-        0,
-      );
-      const qrCodes = cards.reduce(
-        (total, slot) => total + (resolvedEditors[slot]?.qrCodes?.length ?? 0),
-        0,
-      );
-
-      const result: ApplyResult = {
-        ok: errors.length === 0,
-        errors,
-        warnings,
-        applied: {
-          layoutMode: layout,
-          cards,
-          template: usedTemplate,
-          images,
-          texts,
-          qrCodes,
-        },
-      };
       console.info("[imagePrinter] apply", result);
+
+      if (!commit.write) return result;
+
+      // Functional updates: the state on screen now can hold an edit the user
+      // made while the images were downloading, and that edit must survive.
+      setLayoutMode(commit.layoutMode);
+      setCanvasMargins((prev) => marginsAfterCommit(prev, commit));
+      setEditorStates((prev) => statesAfterCommit(prev, commit, initialEditorState));
+      if (commit.layoutMode !== "current") setActiveEditor("top-left");
       return result;
     },
-    [canvasMargins, comprehensiveTemplates, editorStates, inlineImage, layoutMode],
+    [comprehensiveTemplates, encodeQr, inlineImage, layoutMode],
   );
 
   const currentSpec = useCallback(() => {
     return stateToPageSpec({ layoutMode, canvasMargins, editorStates });
   }, [canvasMargins, editorStates, layoutMode]);
 
-  const buildSpecUrl = useCallback((spec: unknown) => {
-    const base = window.location.href.split("?")[0].split("#")[0];
-    return `${base}?page=${encodeSpecParam(spec)}`;
-  }, []);
+  const buildSpecUrl = useCallback(
+    (spec: unknown) => buildSpecLink(window.location.href, spec),
+    [],
+  );
 
   // Expose the API on window so a model, a script, or a console can drive it.
   useEffect(() => {
@@ -1146,7 +1027,11 @@ setActiveState(prev => ({
       apply: (spec: unknown) => applyPageSpec(spec),
       set: (spec: unknown) => applyPageSpec(spec),
       get: () => currentSpec(),
-      toUrl: (spec?: unknown) => buildSpecUrl(spec ?? currentSpec()),
+      toUrl: (spec?: unknown) => {
+        const built = buildSpecLink(window.location.href, spec ?? currentSpec());
+        if (!built.url) throw new Error(built.error ?? "could not build a link");
+        return built.url;
+      },
       specFromUrl: (url?: string) => {
         const target = url ? new URL(url, window.location.href) : window.location;
         const source = extractSpecSource(target.search);
@@ -1157,9 +1042,10 @@ setActiveState(prev => ({
         const decoded = decodeSpecParam(source.raw);
         return decoded.error ? { spec: undefined, error: decoded.error } : { spec: decoded.value };
       },
+      // Only comprehensive templates can be named in spec.template, so only
+      // those are listed. A saved single-card template is not a page template.
       listTemplates: () => ({
         comprehensive: comprehensiveTemplates.map((template) => template.name),
-        saved: templates.map((template) => template.name),
       }),
       reset: () => applyPageSpec({ reset: true }),
       help: () => {
@@ -1172,7 +1058,7 @@ setActiveState(prev => ({
       const holder = window as unknown as Record<string, unknown>;
       if (holder.imagePrinter === api) delete holder.imagePrinter;
     };
-  }, [applyPageSpec, buildSpecUrl, comprehensiveTemplates, currentSpec, templates]);
+  }, [applyPageSpec, comprehensiveTemplates, currentSpec]);
 
   // Load a page spec from the URL once, so a shared link opens ready to print.
   const urlSpecLoaded = useRef(false);

@@ -35,7 +35,7 @@ await window.imagePrinter.apply({
 
 - `window.imagePrinter.apply(spec)` — apply a spec, returns `{ ok, errors, warnings, applied }`.
 - `window.imagePrinter.get()` — read the current page as a spec.
-- `window.imagePrinter.toUrl(spec)` — link that opens the page ready to print.
+- `window.imagePrinter.toUrl(spec)` — link that opens the page ready to print. Refuses (throws) when the spec is too big for a link; host the JSON and use `?specUrl=` then.
 - `?page=<base64url JSON>` or `?specUrl=https://…/page.json` in the URL.
 - Panel: **AI / API setup (JSON)** in the controls, to paste a spec by hand.
 

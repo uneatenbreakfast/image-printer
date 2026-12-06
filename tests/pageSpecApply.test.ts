@@ -1,0 +1,330 @@
+import { describe, it, expect, vi } from "vitest";
+import { imagePrinterComprehensiveTemplatesDefaults } from "../src/defaultTemplates";
+import {
+  applyResultMessage,
+  buildSpecUrl,
+  MAX_SPEC_URL_LENGTH,
+  decodeSpecParam,
+  type ApplyResult,
+} from "../src/pageSpec";
+import {
+  marginsAfterCommit,
+  resolvePageSpec,
+  statesAfterCommit,
+} from "../src/pageSpecApply";
+import type { ComprehensiveTemplate, EditorState, EditorStates } from "../src/types";
+
+const DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
+
+const baseState: EditorState = {
+  imageDataUrl: null,
+  borderColor: "#000000",
+  borderThicknessTop: 0,
+  borderThicknessBottom: 0,
+  borderThicknessLeft: 0,
+  borderThicknessRight: 0,
+  cornerRadius: 0,
+  texts: [],
+  qrCodes: [],
+  scale: 1,
+  rotation: 0,
+  contrast: 0,
+  brightness: 0,
+  defaultTextContent: "New Text",
+  defaultTextFontSize: 20,
+  defaultTextColor: "#FF0000",
+};
+
+const baseStates: EditorStates = {
+  "top-left": { ...baseState },
+  "top-right": { ...baseState },
+  "bottom-left": { ...baseState },
+  "bottom-right": { ...baseState },
+};
+
+const templates = JSON.parse(
+  imagePrinterComprehensiveTemplatesDefaults,
+) as ComprehensiveTemplate[];
+
+/** Resolve and commit in one step, the way the panel does. */
+async function apply(
+  spec: unknown,
+  overrides: Partial<Parameters<typeof resolvePageSpec>[0]> = {},
+  prevStates: EditorStates = baseStates,
+) {
+  const { result, commit } = await resolvePageSpec({
+    spec,
+    templates,
+    layoutMode: "current",
+    initialEditorState: baseState,
+    ...overrides,
+  });
+  return {
+    result,
+    commit,
+    states: statesAfterCommit(prevStates, commit, baseState),
+  };
+}
+
+describe("resolvePageSpec template and image order", () => {
+  it("fills the template's four cards when the spec names only a template", async () => {
+    // This is the headline contract: "template: layout + settings base".
+    // No layoutMode, exactly as the docs advertise.
+    const images = ["https://x.test/a.jpg", "https://x.test/b.jpg", "https://x.test/c.jpg", "https://x.test/d.jpg"];
+    const { result, states } = await apply({ template: "instax-3", images });
+
+    expect(result.errors).toEqual([]);
+    expect(result.applied.template).toBe("instax-3");
+    expect(result.applied.layoutMode).toBe("4cards-portrait");
+    expect(result.applied.cards).toEqual([
+      "top-left",
+      "top-right",
+      "bottom-left",
+      "bottom-right",
+    ]);
+    expect(states["top-left"].imageDataUrl).toBe(images[0]);
+    expect(states["top-right"].imageDataUrl).toBe(images[1]);
+    expect(states["bottom-left"].imageDataUrl).toBe(images[2]);
+    expect(states["bottom-right"].imageDataUrl).toBe(images[3]);
+    // The template's card settings are the base, not the state on screen.
+    expect(states["top-right"].borderThicknessTop).toBe(8);
+    expect(states["top-right"].borderThicknessBottom).toBe(50);
+    // The old code warned "layout \"current\" shows 1" here. It must not.
+    expect(result.warnings.join(" ")).not.toContain("shows");
+  });
+
+  it("fills the cards of the layout on screen when the spec names no layout", async () => {
+    const images = ["https://x.test/a.jpg", "https://x.test/b.jpg"];
+    const { result, states } = await apply(
+      { images },
+      { layoutMode: "2x3" },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.applied.layoutMode).toBe("2x3");
+    expect(states["top-left"].imageDataUrl).toBe(images[0]);
+    expect(states["top-right"].imageDataUrl).toBe(images[1]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("lets an explicit layoutMode win over the template layout", async () => {
+    const images = ["https://x.test/a.jpg", "https://x.test/b.jpg"];
+    const { result, states } = await apply({
+      template: "instax-3",
+      layoutMode: "2x3",
+      images,
+    });
+    expect(result.applied.layoutMode).toBe("2x3");
+    expect(states["top-left"].imageDataUrl).toBe(images[0]);
+    expect(states["bottom-right"].imageDataUrl).toBeNull();
+  });
+
+  it("warns that a card the layout hides stays hidden", async () => {
+    const { result } = await apply(
+      { layoutMode: "current", editors: { "bottom-right": { cornerRadius: 4 } } },
+      { layoutMode: "current" },
+    );
+    expect(result.warnings.join(" ")).toContain(
+      'card "bottom-right": layout "current" does not show it',
+    );
+  });
+
+  it("reports a template it cannot find and still applies the rest", async () => {
+    const { result, states, commit } = await apply({
+      template: "no-such-template",
+      images: ["https://x.test/a.jpg"],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain('template "no-such-template": not found');
+    expect(result.errors[0]).toContain("instax-3");
+    expect(result.applied.template).toBeNull();
+    // Falls back to the layout on screen, so the image still lands.
+    expect(commit.layoutMode).toBe("current");
+    expect(states["top-left"].imageDataUrl).toBe("https://x.test/a.jpg");
+    expect(commit.write).toBe(true);
+  });
+});
+
+describe("resolvePageSpec work and counters", () => {
+  it("inlines an http image and keeps the warning the fetch added", async () => {
+    const inlineImage = vi.fn(async (_source: string, warnings: string[]) => {
+      warnings.push("image https://x.test/b.jpg: could not inline (offline)");
+      return "https://x.test/b.jpg";
+    });
+    const { result, states } = await apply(
+      { layoutMode: "2x3", images: ["https://x.test/a.jpg", "https://x.test/b.jpg"] },
+      { inlineImage },
+    );
+    expect(inlineImage).toHaveBeenCalledTimes(2);
+    expect(result.warnings.join(" ")).toContain("could not inline");
+    expect(states["top-right"].imageDataUrl).toBe("https://x.test/b.jpg");
+  });
+
+  it("counts the cards, images, texts and QR codes it applied", async () => {
+    const encodeQr = vi.fn(async () => DATA_URL);
+    const { result, states } = await apply(
+      {
+        layoutMode: "2x3",
+        images: [DATA_URL, DATA_URL],
+        editors: {
+          "top-left": {
+            texts: [{ text: "one" }, { text: "two" }],
+            qrCodes: [{ content: "https://x.test" }],
+          },
+        },
+      },
+      { encodeQr },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.applied.images).toBe(2);
+    expect(result.applied.texts).toBe(2);
+    expect(result.applied.qrCodes).toBe(1);
+    expect(encodeQr).toHaveBeenCalledWith("https://x.test");
+    expect(states["top-left"].qrCodes).toHaveLength(1);
+    expect(states["top-left"].qrCodes[0].dataUrl).toBe(DATA_URL);
+  });
+
+  it("reports a QR code it cannot encode", async () => {
+    const encodeQr = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    const { result, states } = await apply(
+      { editors: { "top-left": { qrCodes: [{ content: "https://x.test" }] } } },
+      { encodeQr },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(" ")).toContain("could not be encoded");
+    expect(states["top-left"].qrCodes).toEqual([]);
+  });
+
+  it("writes nothing when the text is not JSON", async () => {
+    const { result, commit } = await apply("{ this is not json");
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain("not valid JSON");
+    expect(commit.write).toBe(false);
+  });
+
+  it("clears all four cards for reset", async () => {
+    const dirty: EditorStates = {
+      "top-left": { ...baseState, imageDataUrl: DATA_URL, borderColor: "#ff0000" },
+      "top-right": { ...baseState, imageDataUrl: DATA_URL },
+      "bottom-left": { ...baseState, imageDataUrl: DATA_URL },
+      "bottom-right": { ...baseState, imageDataUrl: DATA_URL, borderColor: "#ff0000" },
+    };
+    const { commit, states } = await apply({ reset: true }, {}, dirty);
+    expect(commit.base).toBe("reset");
+    expect(commit.write).toBe(true);
+    expect(states["top-left"].imageDataUrl).toBeNull();
+    expect(states["top-left"].borderColor).toBe("#000000");
+    expect(states["bottom-right"].imageDataUrl).toBeNull();
+    expect(states["bottom-right"].borderColor).toBe("#000000");
+  });
+});
+
+describe("commit helpers", () => {
+  it("keeps a user edit made while the images were fetching", async () => {
+    const { commit } = await resolvePageSpec({
+      spec: { layoutMode: "4cards", editors: { "top-left": { scale: 2 } } },
+      templates,
+      layoutMode: "current",
+      initialEditorState: baseState,
+    });
+    // The user typed into the bottom-right card during the await.
+    const edited: EditorStates = {
+      ...baseStates,
+      "bottom-right": { ...baseState, imageDataUrl: "user-edit" },
+    };
+    const next = statesAfterCommit(edited, commit, baseState);
+    expect(next["bottom-right"].imageDataUrl).toBe("user-edit");
+    expect(next["top-left"].scale).toBe(2);
+  });
+
+  it("keeps margins the user changed and applies the spec margins on top", async () => {
+    const { commit } = await resolvePageSpec({
+      spec: { canvasMargins: { left: 6 } },
+      templates,
+      layoutMode: "current",
+      initialEditorState: baseState,
+    });
+    const next = marginsAfterCommit({ top: 1, bottom: 2, left: 3, right: 4 }, commit);
+    expect(next).toEqual({ top: 1, bottom: 2, left: 6, right: 4 });
+  });
+
+  it("takes the template margins, then the spec margins", async () => {
+    const { commit } = await resolvePageSpec({
+      spec: { template: "instax-3", canvasMargins: { left: 9 } },
+      templates,
+      layoutMode: "current",
+      initialEditorState: baseState,
+    });
+    const next = marginsAfterCommit({ top: 99, bottom: 99, left: 99, right: 99 }, commit);
+    expect(next).toEqual({ top: 4, bottom: 10, left: 9, right: 4 });
+  });
+
+  it("uses the default margins for a reset", async () => {
+    const { commit } = await resolvePageSpec({
+      spec: { reset: true },
+      templates,
+      layoutMode: "current",
+      initialEditorState: baseState,
+    });
+    expect(marginsAfterCommit({ top: 9, bottom: 9, left: 9, right: 9 }, commit)).toEqual({
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 0,
+    });
+  });
+});
+
+describe("applyResultMessage", () => {
+  const make = (
+    ok: boolean,
+    cards: ApplyResult["applied"]["cards"],
+    errors: string[],
+  ): ApplyResult => ({
+    ok,
+    errors,
+    warnings: [],
+    applied: { layoutMode: "current", cards, template: null, images: 0, texts: 0, qrCodes: 0 },
+  });
+
+  it("says what happened when a page changed but had problems", () => {
+    const result = make(false, ["top-left", "top-right"], [
+      "spec.editors.top-left.scale: expected a number",
+    ]);
+    expect(applyResultMessage(result)).toBe(
+      "Applied to 2 card(s) with 1 problem(s) — the page changed. See below.",
+    );
+  });
+
+  it("says not applied only when nothing was written", () => {
+    expect(applyResultMessage(make(false, [], ["spec: not valid JSON (x)"]))).toBe(
+      "Not applied. 1 error(s) below.",
+    );
+    expect(applyResultMessage(make(true, [], []))).toBe("Applied.");
+    expect(applyResultMessage(make(true, ["top-left"], []))).toBe("Applied to 1 card(s).");
+  });
+});
+
+describe("buildSpecUrl", () => {
+  it("round-trips a small spec", () => {
+    const spec = { layoutMode: "2x3", images: ["https://x.test/a.jpg"] };
+    const built = buildSpecUrl("http://localhost:5280/?old=1#hash", spec);
+    expect(built.error).toBeUndefined();
+    expect(built.url).toMatch(/^http:\/\/localhost:5280\/\?page=/);
+    const param = built.url!.split("page=")[1];
+    expect(decodeSpecParam(param).value).toEqual(spec);
+  });
+
+  it("refuses a link that a data: image makes too big", () => {
+    const spec = {
+      editors: {
+        "top-left": { image: `data:image/jpeg;base64,${"A".repeat(MAX_SPEC_URL_LENGTH)}` },
+      },
+    };
+    const built = buildSpecUrl("http://localhost:5280/", spec);
+    expect(built.url).toBeUndefined();
+    expect(built.error).toContain(String(MAX_SPEC_URL_LENGTH));
+    expect(built.error).toContain("specUrl");
+  });
+});

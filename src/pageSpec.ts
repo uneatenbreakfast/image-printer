@@ -379,7 +379,7 @@ function normalizeEditor(
  */
 export function normalizePageSpec(
   raw: unknown,
-  options: { idPrefix?: string } = {},
+  options: { idPrefix?: string; layoutMode?: LayoutMode } = {},
 ): NormalizeResult {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -447,7 +447,10 @@ export function normalizePageSpec(
           );
         }
       });
-      const layout = page.layoutMode ?? "current";
+      // The card order follows the layout that will be on screen. A caller that
+      // names a template passes its layout here, because a template alone is
+      // enough to decide which cards exist.
+      const layout = page.layoutMode ?? options.layoutMode ?? "current";
       const slots = LAYOUT_SLOTS[layout];
       if (clean.length > slots.length) {
         warnings.push(
@@ -545,9 +548,21 @@ export interface ApplyResult {
   };
 }
 
-/** Cards a spec touches once its layout (and any template default) is known. */
-export function slotsForLayout(layout: LayoutMode): Slot[] {
-  return LAYOUT_SLOTS[layout];
+/**
+ * One sentence that tells the user what the last apply did.
+ *
+ * An apply with problems still writes the values it could read, so the panel
+ * must not claim "Not applied" when the page changed.
+ */
+export function applyResultMessage(result: ApplyResult): string {
+  const cards = result.applied.cards.length;
+  if (result.ok) {
+    return cards > 0 ? `Applied to ${cards} card(s).` : "Applied.";
+  }
+  if (cards === 0) {
+    return `Not applied. ${result.errors.length} error(s) below.`;
+  }
+  return `Applied to ${cards} card(s) with ${result.errors.length} problem(s) — the page changed. See below.`;
 }
 
 /** Snapshot the app state as a spec, so a caller can read and edit it. */
@@ -649,14 +664,44 @@ export function extractSpecSource(search: string): SpecSource | null {
   return null;
 }
 
+/**
+ * Longest `?page=` link the app hands out.
+ *
+ * The link carries the whole spec, so a page with `data:` images (one phone
+ * photo is several MB) makes a link that browsers and chat apps refuse. Above
+ * this length the app refuses the link and tells the caller to host the JSON
+ * and use `?specUrl=` instead, because a silently truncated link is worse.
+ */
+export const MAX_SPEC_URL_LENGTH = 60_000;
+
+export interface SpecUrlResult {
+  url?: string;
+  error?: string;
+}
+
+/** Build a `?page=` link, or explain why the spec is too big for one. */
+export function buildSpecUrl(baseHref: string, spec: unknown): SpecUrlResult {
+  const base = baseHref.split("?")[0].split("#")[0];
+  const url = `${base}?page=${encodeSpecParam(spec)}`;
+  if (url.length > MAX_SPEC_URL_LENGTH) {
+    return {
+      error:
+        `the link would be ${url.length} characters, over the ` +
+        `${MAX_SPEC_URL_LENGTH} character limit. A page with data: images is too big for a link — ` +
+        `host the JSON and open ?specUrl=https://… , or apply the spec directly.`,
+    };
+  }
+  return { url };
+}
+
 /** Short usage text for `window.imagePrinter.help()`. */
 export const API_HELP = `window.imagePrinter — set the page from JSON.
 
   await imagePrinter.apply(spec)   apply a page spec; returns {ok, errors, warnings, applied}
   imagePrinter.get()               current page as a spec
-  imagePrinter.toUrl(spec?)        shareable link (?page=<base64url>)
+  imagePrinter.toUrl(spec?)        link (?page=<base64url>); throws when the spec is too big
   imagePrinter.specFromUrl(url?)   read a spec out of a link
-  imagePrinter.listTemplates()     names usable in spec.template
+  imagePrinter.listTemplates()     comprehensive template names usable in spec.template
   imagePrinter.reset()             clear the page
 
 Spec keys: template, layoutMode, canvasMargins, images[], reset,
@@ -668,5 +713,9 @@ editors { "top-left" | "top-right" | "bottom-left" | "bottom-right": {
   defaultTextContent, defaultTextFontSize, defaultTextColor } }
 
 layoutMode: current (1 card) | 2x3 (2 cards) | 4cards (4) | 4cards-portrait (4).
-Images fill cards in reading order. texts and qrCodes replace that card's list.
+template sets layout and card settings first, so images[] fill the template's
+cards; layoutMode overrides it. Images fill cards in reading order. texts and
+qrCodes replace that card's list.
+A link holds the whole spec: links over ${MAX_SPEC_URL_LENGTH} characters are refused, because
+data: images make multi-MB links. Host the JSON and use ?specUrl=https://… instead.
 Full guide: docs/PAGE_API.md`;
