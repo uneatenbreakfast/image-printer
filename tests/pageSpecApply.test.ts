@@ -234,6 +234,39 @@ describe("resolvePageSpec work and counters", () => {
   });
 });
 
+describe("resolvePageSpec no-op specs", () => {
+  // These are the calls a model really makes to "clear the page": an empty
+  // spec, or an empty picture list. Both write nothing, so neither may read as
+  // a success that changed the page.
+  const noOps: Array<[string, unknown]> = [
+    ["an empty spec", {}],
+    ["an empty images list", { images: [] }],
+    ["an empty editors object", { editors: {} }],
+    ["a version alone", { version: 1 }],
+  ];
+
+  for (const [label, spec] of noOps) {
+    it(`reports nothing to apply for ${label}`, async () => {
+      const { result, commit } = await apply(spec);
+      expect(commit.write).toBe(false);
+      expect(result.ok).toBe(true);
+      expect(result.nothingToApply).toBe(true);
+      expect(result.applied.cards).toEqual([]);
+      expect(wasWritten(result)).toBe(false);
+      expect(applyResultMessage(result)).toBe("Nothing to apply.");
+      expect(applyResultView(result).summary).toBeNull();
+    });
+  }
+
+  it("still reports a write for a layout-only spec", async () => {
+    const { result, commit } = await apply({ layoutMode: "2x3" });
+    expect(commit.write).toBe(true);
+    expect(result.nothingToApply).toBeUndefined();
+    expect(wasWritten(result)).toBe(true);
+    expect(applyResultMessage(result)).toBe("Applied.");
+  });
+});
+
 describe("commit helpers", () => {
   it("keeps a user edit made while the images were fetching", async () => {
     const { commit } = await resolvePageSpec({
@@ -317,6 +350,22 @@ describe("applyResultMessage", () => {
     );
     expect(applyResultMessage(make(true, [], []))).toBe("Applied.");
     expect(applyResultMessage(make(true, ["top-left"], []))).toBe("Applied to 1 card(s).");
+  });
+
+  it("says nothing to apply when the spec asked for no change", () => {
+    const noOp: ApplyResult = { ...make(true, [], []), nothingToApply: true };
+    expect(wasWritten(noOp)).toBe(false);
+    expect(applyResultMessage(noOp)).toBe("Nothing to apply.");
+    expect(applyResultView(noOp).summary).toBeNull();
+
+    // An error names the problem, not the empty spec.
+    expect(applyResultMessage({ ...noOp, ok: false, errors: ["spec: bad"] })).toBe(
+      "Not applied. 1 error(s) below.",
+    );
+    // A replacement outranks the empty spec too.
+    expect(applyResultMessage(supersededResult(noOp))).toBe(
+      "Not applied. A newer apply call replaced this one.",
+    );
   });
 
   it("says not applied when a newer apply replaced this one", () => {

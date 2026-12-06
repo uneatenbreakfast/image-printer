@@ -543,6 +543,15 @@ export interface ApplyResult {
    * written, so the result must never read as "Applied".
    */
   superseded?: boolean;
+  /**
+   * True when the spec asked for no change, so the app wrote nothing.
+   *
+   * An empty spec, an empty `images` list, an empty `editors` object or a
+   * `version` alone all resolve to `ok: true` with an empty `applied.cards`.
+   * `ok` alone would then read as success, so the write decision travels with
+   * the result and every message asks it before it claims "Applied".
+   */
+  nothingToApply?: boolean;
   errors: string[];
   warnings: string[];
   applied: {
@@ -577,12 +586,13 @@ export function isSuperseded(result: ApplyResult): boolean {
  * True when this apply wrote the page.
  *
  * `ok` alone is not enough: a superseded apply resolved a full plan, so it is
- * `ok`, but `applyInSequence` refused to commit it. Every place that reports a
+ * `ok`, but `applyInSequence` refused to commit it. A spec that asked for no
+ * change is also `ok`, yet it wrote nothing. Every place that reports a
  * write — the result sentence and the applied summary — asks this function, so
  * they cannot tell different stories.
  */
 export function wasWritten(result: ApplyResult): boolean {
-  return result.ok && !isSuperseded(result);
+  return result.ok && !isSuperseded(result) && result.nothingToApply !== true;
 }
 
 /**
@@ -596,6 +606,9 @@ export function applyResultMessage(result: ApplyResult): string {
   const cards = result.applied.cards.length;
   if (isSuperseded(result)) {
     return "Not applied. A newer apply call replaced this one.";
+  }
+  if (result.ok && result.nothingToApply) {
+    return "Nothing to apply.";
   }
   if (result.ok) {
     return cards > 0 ? `Applied to ${cards} card(s).` : "Applied.";
@@ -809,6 +822,8 @@ layoutMode: current (1 card) | 2x3 (2 cards) | 4cards (4) | 4cards-portrait (4).
 template sets layout and card settings first, so images[] fill the template's
 cards; layoutMode overrides it. Images fill cards in reading order. texts and
 qrCodes replace that card's list.
+A spec that names no change ({}, empty images[]) writes nothing: the result is
+ok with nothingToApply: true and the panel says "Nothing to apply."
 A link holds the whole spec: links over ${MAX_SPEC_URL_LENGTH} characters are refused, because
 data: images make multi-MB links. Host the JSON and use ?specUrl=https://… instead.
 Full guide: docs/PAGE_API.md`;

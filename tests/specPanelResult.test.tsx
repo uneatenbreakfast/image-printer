@@ -48,6 +48,19 @@ describe("SpecResultBlock", () => {
     expect(html).toContain("could not inline");
   });
 
+  it("shows no green summary for a spec that changed nothing", () => {
+    const html = markup({
+      ...resolved,
+      nothingToApply: true,
+      applied: { ...resolved.applied, cards: [], images: 0, texts: 0, qrCodes: 0 },
+    });
+    // "Nothing to apply." is the panel's sentence for this result, so the block
+    // must not add a green "0 image(s) ..." line under it.
+    expect(html).not.toContain("#166534");
+    expect(html).not.toContain("image(s)");
+    expect(html).toContain("could not inline");
+  });
+
   it("shows the errors of a result that could not be read", () => {
     const html = markup({
       ok: false,

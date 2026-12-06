@@ -296,8 +296,17 @@ export async function resolvePageSpec(
     qrDataUrls[slot] = qrMap;
   }
 
+  const write =
+    cards.length > 0 ||
+    page.layoutMode !== undefined ||
+    page.canvasMargins !== undefined ||
+    page.reset ||
+    base === "template";
+
   const result: ApplyResult = {
     ok: errors.length === 0,
+    // The commit is skipped when this is true, so the result must say so too.
+    ...(write ? {} : { nothingToApply: true }),
     errors,
     warnings,
     applied: {
@@ -315,13 +324,6 @@ export async function resolvePageSpec(
       ),
     },
   };
-
-  const write =
-    cards.length > 0 ||
-    page.layoutMode !== undefined ||
-    page.canvasMargins !== undefined ||
-    page.reset ||
-    base === "template";
 
   return {
     result,

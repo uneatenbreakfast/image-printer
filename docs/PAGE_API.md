@@ -49,6 +49,7 @@ The call answers:
 {
   "ok": true,
   "superseded": false,
+  "nothingToApply": false,
   "errors": [],
   "warnings": [],
   "applied": {
@@ -155,6 +156,15 @@ path, for example:
 
 The rest of the valid spec still applies. `ok` is `true` only when `errors` is
 empty. Read `errors` before you claim the page is set.
+
+A spec can also ask for no change. `{}`, `{"images": []}`, `{"editors": {}}` and
+`{"version": 1}` all write nothing, because they name no template, no layout, no
+margins, no reset and no card. Such a result is `ok: true` with an empty
+`applied.cards`, and it carries `"nothingToApply": true`. The panel says
+"Nothing to apply." and hides the green summary. Do not read `ok` alone as
+proof that the page changed: read `applied.cards`, or the sentence. A failed
+call still reports its errors, and a replaced call still reports `superseded`,
+before this rule applies.
 
 A newer call can start before an older one finishes. The older call writes
 nothing: its result carries `"superseded": true` and a warning, and `applied`
