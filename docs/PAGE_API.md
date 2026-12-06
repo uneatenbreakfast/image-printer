@@ -220,12 +220,15 @@ supersede warning once, in that sentence.
 - A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a
   picture larger than 15 MB (`MAX_INLINE_IMAGE_BYTES`) is not read. Both keep the
   plain URL and return a warning, so one slow or huge picture cannot hold the
-  call open.
+  call open. The card pictures download at the same time, so four slow pictures
+  cost one 20 s deadline, not four: the wait for pictures does not grow with the
+  card count.
 - A newer `apply` aborts the picture downloads of the older one. The older call
   still resolves, with the warning "a newer apply replaced this one".
 - `window.imagePrinter` is one handle for the life of the page, and every call
   reads the page as it is now — including inside one tick. The app keeps the
-  committed page in the store from `src/committedPage.ts`, and the commit writes
+  committed page in the store from `src/pageSpecApply.ts`
+  (`createCommittedPage`), and the commit writes
   that store synchronously, so `await p.apply({template: "instax-3"})` then
   `await p.apply({images: [a, b, c, d]})` with no render between them maps the
   four pictures onto the template's four cards. `get()` and `toUrl()` right

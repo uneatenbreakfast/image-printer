@@ -281,13 +281,28 @@ export async function resolvePageSpec(
   const patches: Partial<Record<Slot, NormalizedEditor>> = {};
   const qrDataUrls: Partial<Record<Slot, Record<string, string>>> = {};
 
+  // Pictures are downloaded at the same time, one card each. The wait is then
+  // the slowest picture, not the sum of all of them: four cards on slow hosts
+  // cost one deadline, not four. Each card keeps its own warning list, appended
+  // below in card order, so the warnings a caller reads do not depend on which
+  // download finished first.
+  const cardWarnings: Partial<Record<Slot, string[]>> = {};
+  await Promise.all(
+    cards.map(async (slot) => {
+      const patch: NormalizedEditor = { ...page.editors[slot]! };
+      if (typeof patch.image === "string" && input.inlineImage) {
+        const own: string[] = [];
+        patch.image = await input.inlineImage(patch.image, own);
+        cardWarnings[slot] = own;
+      }
+      patches[slot] = patch;
+    }),
+  );
+
   for (const slot of cards) {
-    const patch: NormalizedEditor = { ...page.editors[slot]! };
-    if (typeof patch.image === "string" && input.inlineImage) {
-      patch.image = await input.inlineImage(patch.image, warnings);
-    }
+    warnings.push(...(cardWarnings[slot] ?? []));
     const qrMap: Record<string, string> = {};
-    for (const qr of patch.qrCodes ?? []) {
+    for (const qr of patches[slot]?.qrCodes ?? []) {
       if (qr.dataUrl) {
         qrMap[qr.id] = qr.dataUrl;
         continue;
@@ -305,7 +320,6 @@ export async function resolvePageSpec(
         errors.push(`qr "${qr.content}": could not be encoded`);
       }
     }
-    patches[slot] = patch;
     qrDataUrls[slot] = qrMap;
   }
 

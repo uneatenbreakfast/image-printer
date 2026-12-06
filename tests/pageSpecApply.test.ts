@@ -173,6 +173,49 @@ describe("resolvePageSpec work and counters", () => {
     expect(states["top-right"].imageDataUrl).toBe("https://x.test/b.jpg");
   });
 
+  it("downloads the card pictures at the same time, not one after another", async () => {
+    let started = 0;
+    let releaseBoth = () => {};
+    const bothStarted = new Promise<void>((resolve) => {
+      releaseBoth = resolve;
+    });
+    const inlineImage = vi.fn(async (source: string) => {
+      started += 1;
+      // A later card starts before this one finishes. In a one-at-a-time loop
+      // the second call never runs, so this await never ends.
+      if (started === 2) releaseBoth();
+      await bothStarted;
+      return `data:image/png;base64,${source.slice(-5)}`;
+    });
+    const { result, states } = await apply(
+      { layoutMode: "2x3", images: ["https://x.test/a.jpg", "https://x.test/b.jpg"] },
+      { inlineImage },
+    );
+    expect(started).toBe(2);
+    expect(inlineImage).toHaveBeenCalledTimes(2);
+    expect(result.applied.images).toBe(2);
+    expect(states["top-left"].imageDataUrl).toContain("data:image/png");
+    expect(states["top-right"].imageDataUrl).toContain("data:image/png");
+  });
+
+  it("reports picture warnings in card order, whatever answers first", async () => {
+    const inlineImage = vi.fn(async (source: string, warnings: string[]) => {
+      // The second card answers first, so a shared warning list would swap them.
+      const wait = source.includes("a.jpg") ? 20 : 0;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      warnings.push(`image ${source}: could not inline (offline)`);
+      return source;
+    });
+    const { result } = await apply(
+      { layoutMode: "2x3", images: ["https://x.test/a.jpg", "https://x.test/b.jpg"] },
+      { inlineImage },
+    );
+    expect(result.warnings).toEqual([
+      "image https://x.test/a.jpg: could not inline (offline)",
+      "image https://x.test/b.jpg: could not inline (offline)",
+    ]);
+  });
+
   it("counts the cards, images, texts and QR codes it applied", async () => {
     const encodeQr = vi.fn(async () => DATA_URL);
     const { result, states } = await apply(
