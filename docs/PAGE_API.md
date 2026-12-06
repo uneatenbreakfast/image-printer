@@ -157,14 +157,21 @@ path, for example:
 The rest of the valid spec still applies. `ok` is `true` only when `errors` is
 empty. Read `errors` before you claim the page is set.
 
-A spec can also ask for no change. `{}`, `{"images": []}`, `{"editors": {}}` and
-`{"version": 1}` all write nothing, because they name no template, no layout, no
-margins, no reset and no card. Such a result is `ok: true` with an empty
-`applied.cards`, and it carries `"nothingToApply": true`. The panel says
-"Nothing to apply." and hides the green summary. Do not read `ok` alone as
-proof that the page changed: read `applied.cards`, or the sentence. A failed
-call still reports its errors, and a replaced call still reports `superseded`,
-before this rule applies.
+A spec can also ask for no change. `{}`, `{"images": []}`, `{"editors": {}}`,
+`{"editors": {"top-left": {}}}` and `{"version": 1}` all write nothing, because
+they name no template, no layout, no margins, no reset and no card patch. A card
+whose values were all rejected holds no patch either, so it is not counted. Such
+a result is `ok: true` with an empty `applied.cards`, and it carries
+`"nothingToApply": true`. The panel says "Nothing to apply." and hides the green
+summary.
+
+`nothingToApply` is on every result, and it carries the commit's own `write`
+decision. `"nothingToApply": false` means the page changed, so do not infer the
+write from `applied.cards`: a spec that sets only a template, a layout, the
+margins or a reset rewrites the page with no card patches at all. Such a call
+reports "the page changed", even when it also reports problems. A failed call
+with `"nothingToApply": true` reports "Not applied." and its errors. A replaced
+call still reports `superseded` before either rule applies.
 
 A newer call can start before an older one finishes. The older call writes
 nothing: its result carries `"superseded": true` and a warning, and `applied`
@@ -194,6 +201,12 @@ supersede warning once, in that sentence.
   `src/specBootstrap.ts` makes the decision and the load, `loadRemoteSpec` in
   `src/remoteSpec.ts` owns the deadline, and tests cover nothing, inline,
   remote, 404, not-JSON, broken-value and a host that never answers.
+- A link that applies but warns also opens that panel. The common case is the
+  example spec above: `https://example.com/*.jpg` refuses a browser fetch, so
+  the picture keeps its URL and the page will not print correctly. The notice
+  uses the same sentence as a manual apply (`applyResultMessage`), so both entry
+  points report one result the same way. `linkApplyNotice` in
+  `src/specBootstrap.ts` builds it, and a test covers the warning-only result.
 - A card that the chosen layout does not show is still stored, and a warning is
   returned.
 - A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a

@@ -10,7 +10,7 @@
  * puts them on screen, so the person who opened the link sees that it failed.
  */
 
-import { specSourceFor } from "./pageSpec";
+import { applyResultMessage, specSourceFor, type ApplyResult } from "./pageSpec";
 import { loadRemoteSpec, type RemoteSpecOptions } from "./remoteSpec";
 
 /** What the address bar asks the app to do. */
@@ -18,6 +18,30 @@ export type SpecBootstrap =
   | { kind: "none" }
   | { kind: "ready"; spec: unknown; from: "inline" | "remote" }
   | { kind: "failed"; message: string };
+
+/**
+ * The words to show for a share link whose apply did not go cleanly, or `null`
+ * when it did.
+ *
+ * A link can apply and still warn: a picture the browser could not inline
+ * (CORS, 404, or over the 15 MB cap) or a card the layout hides. The opener
+ * must see that, so warnings alone open the panel too. The sentence comes from
+ * `applyResultMessage`, the same one the panel prints for a manual apply, so
+ * both entry points report the same result the same way.
+ */
+export function linkApplyNotice(
+  from: "inline" | "remote",
+  result: ApplyResult,
+): string | null {
+  if (result.errors.length === 0 && result.warnings.length === 0) return null;
+  const hasErrors = result.errors.length > 0;
+  const subject = from === "remote" ? "The spec file" : "The link's spec";
+  const label = hasErrors
+    ? `${subject} was not fully applied.`
+    : `${subject} was applied, with warnings.`;
+  const details = hasErrors ? result.errors : result.warnings;
+  return `${label} ${applyResultMessage(result)} ${details.join(" ")}`.trim();
+}
 
 /** Read `search`, decode an inline spec or load a hosted one, bounded. */
 export async function loadPageSpecFromSearch(

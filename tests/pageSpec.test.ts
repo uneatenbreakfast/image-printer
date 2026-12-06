@@ -161,7 +161,17 @@ describe("normalizePageSpec", () => {
     expect(errors.join("\n")).toContain("spec.editors.top-left.borderColor");
     expect(errors.join("\n")).toContain("spec.editors.nowhere");
     expect(page.layoutMode).toBeUndefined();
-    expect(page.editors["top-left"]).toBeDefined();
+    // Both of this card's values were rejected, so it holds no patch: it is not
+    // an applied card and must not make the spec report a write.
+    expect(page.editors["top-left"]).toBeUndefined();
+  });
+
+  it("keeps the good values of a card and drops the bad ones", () => {
+    const { page, errors } = normalizePageSpec({
+      editors: { "top-left": { scale: "big", cornerRadius: 12 } },
+    });
+    expect(errors.join("\n")).toContain("spec.editors.top-left.scale");
+    expect(page.editors["top-left"]).toEqual({ cornerRadius: 12 });
   });
 
   it("clears an image with null", () => {

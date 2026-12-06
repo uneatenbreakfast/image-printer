@@ -64,6 +64,33 @@ export interface EditorState {
 
 export type EditorStates = Record<Slot, EditorState>;
 
+/**
+ * The card state a fresh page starts with, and the state a template card falls
+ * back to when the saved template has no such card.
+ *
+ * One definition, used by the app's initial state and by
+ * `statesFromTemplate`, so a malformed saved template cannot produce a card
+ * with missing fields.
+ */
+export const INITIAL_EDITOR_STATE: EditorState = {
+  imageDataUrl: null,
+  borderColor: "#000000",
+  borderThicknessTop: 0,
+  borderThicknessBottom: 0,
+  borderThicknessLeft: 0,
+  borderThicknessRight: 0,
+  cornerRadius: 0,
+  texts: [],
+  qrCodes: [],
+  scale: 1,
+  rotation: 0,
+  contrast: 0,
+  brightness: 0,
+  defaultTextContent: "New Text",
+  defaultTextFontSize: 20,
+  defaultTextColor: "#FF0000",
+};
+
 export interface Template {
   name: string;
   borderColor: string;

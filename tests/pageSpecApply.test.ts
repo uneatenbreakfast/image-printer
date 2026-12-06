@@ -242,6 +242,7 @@ describe("resolvePageSpec no-op specs", () => {
     ["an empty spec", {}],
     ["an empty images list", { images: [] }],
     ["an empty editors object", { editors: {} }],
+    ["an editor object with no usable key", { editors: { "top-left": {} } }],
     ["a version alone", { version: 1 }],
   ];
 
@@ -261,8 +262,51 @@ describe("resolvePageSpec no-op specs", () => {
   it("still reports a write for a layout-only spec", async () => {
     const { result, commit } = await apply({ layoutMode: "2x3" });
     expect(commit.write).toBe(true);
-    expect(result.nothingToApply).toBeUndefined();
+    expect(result.nothingToApply).toBe(false);
     expect(wasWritten(result)).toBe(true);
+    expect(applyResultMessage(result)).toBe("Applied.");
+  });
+
+  it("does not count a card whose only value was rejected", async () => {
+    const { result, commit } = await apply({ editors: { "top-left": { scale: "x" } } });
+    // The value is rejected, so the card holds no patch: no card, no write.
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(" ")).toContain("spec.editors.top-left.scale");
+    expect(result.applied.cards).toEqual([]);
+    expect(commit.write).toBe(false);
+    expect(result.nothingToApply).toBe(true);
+    expect(wasWritten(result)).toBe(false);
+    expect(applyResultMessage(result)).toBe("Not applied. 1 error(s) below.");
+  });
+});
+
+describe("resolvePageSpec write reporting", () => {
+  // A template, a layout, the margins or a reset rewrite the page with no card
+  // patches at all. The card count is therefore not a proxy for "the page
+  // changed", and the message must not read a real write as "Not applied".
+  it("says the page changed when a template alone wrote it, even with a bad value", async () => {
+    const { result, commit } = await apply({
+      template: "instax-3",
+      editors: { "top-left": { scale: "big" } },
+    });
+
+    expect(commit.write).toBe(true);
+    expect(commit.base).toBe("template");
+    expect(result.nothingToApply).toBe(false);
+    // No card patch landed, so the old card-count proxy called this a failure.
+    expect(result.applied.cards).toEqual([]);
+    expect(result.ok).toBe(false);
+    expect(wasWritten(result)).toBe(true);
+    expect(applyResultMessage(result)).toBe(
+      "Applied with 1 problem(s) — the page changed. See below.",
+    );
+  });
+
+  it("says the page changed when only the margins were set", async () => {
+    const { result, commit } = await apply({ canvasMargins: { left: 6 } });
+    expect(commit.write).toBe(true);
+    expect(result.applied.cards).toEqual([]);
+    expect(result.nothingToApply).toBe(false);
     expect(applyResultMessage(result)).toBe("Applied.");
   });
 });
@@ -404,8 +448,17 @@ describe("applyResultMessage", () => {
 
     // A result that carries only the warning, no flag, is still a replacement.
     expect(wasWritten({ ...full, warnings: [SUPERSEDED_WARNING] })).toBe(false);
-    // An apply with problems also did not finish cleanly.
-    expect(wasWritten({ ...full, ok: false })).toBe(false);
+    // A call with problems still writes what it could read, so `ok` alone does
+    // not decide whether the page changed.
+    const withProblems: ApplyResult = {
+      ...full,
+      ok: false,
+      errors: ["spec.editors.top-left.scale: expected a number"],
+    };
+    expect(wasWritten(withProblems)).toBe(true);
+    expect(applyResultMessage(withProblems)).toBe(
+      "Applied to 4 card(s) with 1 problem(s) — the page changed. See below.",
+    );
   });
 
   it("shows no green summary for a replaced apply, and its warning only once", () => {
@@ -511,6 +564,42 @@ describe("statesFromTemplate", () => {
 
     expect(source.texts).toHaveLength(textCount);
     expect(source.qrCodes).toHaveLength(0);
+  });
+
+  it("fills a card the saved template does not hold, instead of throwing", () => {
+    // Templates come from localStorage and Drive, and are never validated, so a
+    // file with one card is a real input. The old code dereferenced every slot
+    // and threw `Cannot read properties of undefined (reading 'texts')`.
+    const oneCard = {
+      ...template,
+      editorStates: {
+        "top-left": template.editorStates["top-left"],
+      } as EditorStates,
+    };
+
+    const states = statesFromTemplate(oneCard);
+
+    // Every card is a full state, taken from the one card the file does hold.
+    for (const slot of ["top-left", "top-right", "bottom-left", "bottom-right"] as const) {
+      expect(states[slot]).toBeDefined();
+      expect(states[slot].imageDataUrl).toBeNull();
+      expect(states[slot].scale).toBe(template.editorStates["top-left"].scale);
+      expect(states[slot].texts).not.toBe(template.editorStates["top-left"].texts);
+    }
+    expect(states["top-right"].borderColor).toBe(
+      template.editorStates["top-left"].borderColor,
+    );
+  });
+
+  it("falls back to a fresh card when the template holds no card at all", () => {
+    const none = {
+      ...template,
+      editorStates: undefined as unknown as EditorStates,
+    };
+    const states = statesFromTemplate(none);
+    expect(states["bottom-right"].borderColor).toBe("#000000");
+    expect(states["bottom-right"].scale).toBe(1);
+    expect(states["bottom-right"].texts).toEqual([]);
   });
 });
 

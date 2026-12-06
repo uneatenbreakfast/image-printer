@@ -20,7 +20,7 @@ import type {
   LayoutMode,
   Slot,
 } from "./types";
-import { ALL_SLOTS } from "./types";
+import { ALL_SLOTS, INITIAL_EDITOR_STATE } from "./types";
 import {
   DEFAULT_MARGINS,
   LAYOUT_SLOTS,
@@ -86,6 +86,8 @@ function nothingToWrite(layoutMode: LayoutMode): PageSpecCommit {
 function emptyResult(layoutMode: LayoutMode, errors: string[]): ApplyResult {
   return {
     ok: false,
+    // Nothing was written, so the message must not claim an apply.
+    nothingToApply: true,
     errors,
     warnings: [],
     applied: {
@@ -117,13 +119,20 @@ function stateFromTemplate(state: EditorState): EditorState {
  * The one rule for "a template becomes four cards": the layout settings are
  * copied and the picture is dropped. `loadComprehensiveTemplate` in the app and
  * `resolvePageSpec` here both call this, so the rule cannot drift.
+ *
+ * A saved template comes from localStorage or Drive and is never validated, so
+ * a missing card must not throw. A card the file does not hold falls back to
+ * the first card it does hold, and then to a fresh card state.
  */
 function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
+  const saved = template.editorStates as Partial<EditorStates> | undefined;
+  const fallback = saved?.["top-left"] ?? INITIAL_EDITOR_STATE;
+  const card = (slot: Slot) => stateFromTemplate(saved?.[slot] ?? fallback);
   return {
-    "top-left": stateFromTemplate(template.editorStates["top-left"]),
-    "top-right": stateFromTemplate(template.editorStates["top-right"]),
-    "bottom-left": stateFromTemplate(template.editorStates["bottom-left"]),
-    "bottom-right": stateFromTemplate(template.editorStates["bottom-right"]),
+    "top-left": card("top-left"),
+    "top-right": card("top-right"),
+    "bottom-left": card("bottom-left"),
+    "bottom-right": card("bottom-right"),
   };
 }
 
@@ -162,6 +171,8 @@ export function supersededResult(result: ApplyResult): ApplyResult {
   return {
     ...result,
     superseded: true,
+    // Nothing was written, so the write flag says so as well as `superseded`.
+    nothingToApply: true,
     warnings: [...result.warnings, SUPERSEDED_WARNING],
   };
 }
@@ -305,8 +316,11 @@ export async function resolvePageSpec(
 
   const result: ApplyResult = {
     ok: errors.length === 0,
-    // The commit is skipped when this is true, so the result must say so too.
-    ...(write ? {} : { nothingToApply: true }),
+    // The commit is skipped when this is true, so the result says so too. The
+    // flag is on every result, both ways round: the caller reports the write
+    // from it, not from a card count, because a template, a layout, the
+    // margins or a reset rewrite the page with no card patches at all.
+    nothingToApply: !write,
     errors,
     warnings,
     applied: {

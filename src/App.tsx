@@ -10,16 +10,16 @@ import {
   imagePrinterComprehensiveTemplatesDefaults
 } from "./defaultTemplates";
 import { driveReadSlot, driveWriteSlot, driveListSlots } from "./drive";
-import type {
-  ComprehensiveTemplate,
-  EditorState,
-  QrCodeElement,
-  Template,
-  TextElement,
+import {
+  INITIAL_EDITOR_STATE,
+  type ComprehensiveTemplate,
+  type EditorState,
+  type QrCodeElement,
+  type Template,
+  type TextElement,
 } from "./types";
 import {
   API_HELP,
-  applyResultMessage,
   buildSpecUrl as buildSpecLink,
   stateToPageSpec,
   type ApplyResult,
@@ -34,7 +34,7 @@ import {
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
 import { inlineImageAsDataUrl } from "./inlineImage";
-import { loadPageSpecFromSearch } from "./specBootstrap";
+import { linkApplyNotice, loadPageSpecFromSearch } from "./specBootstrap";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -51,24 +51,12 @@ const PRINT_PORTRAIT_HEIGHT = 600;
 const encodeQr = (content: string) =>
   QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: 100 });
 
-const initialEditorState: EditorState = {
-  imageDataUrl: null,
-  borderColor: "#000000",
-  borderThicknessTop: 0,
-  borderThicknessBottom: 0,
-  borderThicknessLeft: 0,
-  borderThicknessRight: 0,
-  cornerRadius: 0,
-  texts: [],
-  qrCodes: [], // Initialize qrCodes
-  scale: 1,
-  rotation: 0,
-  contrast: 0,
-  brightness: 0,
-  defaultTextContent: "New Text",
-  defaultTextFontSize: 20,
-  defaultTextColor: "#FF0000",
-};
+/**
+ * The one card state a fresh page uses. It lives in `types.ts` because
+ * `statesFromTemplate` needs the same fallback for a template that is missing a
+ * card.
+ */
+const initialEditorState: EditorState = INITIAL_EDITOR_STATE;
 
 const defaultTemplates: Template[] = (JSON.parse(imagePrinterTemplatesDefault) as Template[]).map((t) => ({ ...t, isDefault: true }));
 const defaultComprehensiveTemplates: ComprehensiveTemplate[] = (JSON.parse(imagePrinterComprehensiveTemplatesDefaults) as ComprehensiveTemplate[]).map((t) => ({ ...t, isDefault: true }));
@@ -1054,14 +1042,12 @@ setActiveState(prev => ({
         return;
       }
       void applyPageSpec(bootstrap.spec).then((result) => {
-        if (result.ok && result.errors.length === 0) return;
-        const label =
-          bootstrap.from === "remote"
-            ? "The spec file was not fully applied."
-            : "The link's spec was not fully applied.";
-        const problem = `${label} ${applyResultMessage(result)} ${result.errors.join(" ")}`.trim();
-        console.error(`[imagePrinter] ${problem}`);
-        setSpecNotice(problem);
+        // A warning matters too: a picture that could not be inlined leaves a
+        // page that will not print correctly, so the opener must see it.
+        const notice = linkApplyNotice(bootstrap.from, result);
+        if (!notice) return;
+        console.error(`[imagePrinter] ${notice}`);
+        setSpecNotice(notice);
       });
     });
   }, [applyPageSpec]);

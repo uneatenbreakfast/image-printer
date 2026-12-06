@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { loadPageSpecFromSearch } from "../src/specBootstrap";
-import { encodeSpecParam } from "../src/pageSpec";
+import { linkApplyNotice, loadPageSpecFromSearch } from "../src/specBootstrap";
+import { encodeSpecParam, type ApplyResult } from "../src/pageSpec";
 import { REMOTE_SPEC_TIMEOUT_MS } from "../src/remoteSpec";
 
 /** A response that answers with one JSON body. */
@@ -106,5 +106,92 @@ describe("loadPageSpecFromSearch", () => {
 
   it("bounds the remote fetch with the same deadline as a picture download", () => {
     expect(REMOTE_SPEC_TIMEOUT_MS).toBe(20_000);
+  });
+});
+
+describe("linkApplyNotice", () => {
+  const applyResult = (over: Partial<ApplyResult> = {}): ApplyResult => ({
+    ok: true,
+    nothingToApply: false,
+    errors: [],
+    warnings: [],
+    applied: {
+      layoutMode: "current",
+      cards: [],
+      template: null,
+      images: 0,
+      texts: 0,
+      qrCodes: 0,
+    },
+    ...over,
+  });
+
+  it("says nothing for a clean apply", () => {
+    expect(linkApplyNotice("inline", applyResult())).toBeNull();
+    expect(linkApplyNotice("remote", applyResult())).toBeNull();
+  });
+
+  it("reports a warning-only apply, so the opener sees a page that will not print right", () => {
+    // The documented example uses https://example.com/*.jpg, which is exactly
+    // the host a browser cannot inline, so this is the common link result.
+    const result = applyResult({
+      applied: {
+        layoutMode: "2x3",
+        cards: ["top-left", "top-right"],
+        template: null,
+        images: 2,
+        texts: 0,
+        qrCodes: 0,
+      },
+      warnings: ["image https://example.com/a.jpg: could not inline (the host refused)"],
+    });
+
+    const notice = linkApplyNotice("inline", result);
+
+    expect(notice).toContain("The link's spec was applied, with warnings.");
+    expect(notice).toContain("could not inline");
+    // The same sentence the panel prints for a manual apply.
+    expect(notice).toContain("Applied to 2 card(s).");
+  });
+
+  it("names the errors of a failed apply", () => {
+    const result = applyResult({
+      ok: false,
+      nothingToApply: true,
+      errors: ["spec.images[0]: expected an http(s) URL"],
+    });
+    const notice = linkApplyNotice("inline", result);
+    expect(notice).toContain("The link's spec was not fully applied.");
+    expect(notice).toContain("spec.images[0]");
+    expect(notice).toContain("Not applied.");
+  });
+
+  it("names the spec file, not the link, for a hosted spec", () => {
+    const result = applyResult({
+      ok: false,
+      nothingToApply: true,
+      errors: ["spec.layoutMode: expected one of current"],
+    });
+    expect(linkApplyNotice("remote", result)).toContain("The spec file was not fully applied.");
+  });
+
+  it("keeps a real write with problems out of the Not applied wording", () => {
+    // A template alone rewrites the page with no card patch. The notice must
+    // not call that a failure.
+    const result = applyResult({
+      ok: false,
+      errors: ["spec.editors.top-left.scale: expected a number"],
+      applied: {
+        layoutMode: "4cards-portrait",
+        cards: [],
+        template: "instax-3",
+        images: 0,
+        texts: 0,
+        qrCodes: 0,
+      },
+    });
+    const notice = linkApplyNotice("inline", result);
+    expect(notice).toContain("the page changed");
+    expect(notice).not.toContain("Not applied.");
   });
 });

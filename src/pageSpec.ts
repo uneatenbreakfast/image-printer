@@ -483,7 +483,10 @@ export function normalizePageSpec(
           idPrefix,
           errors,
         );
-        if (editor) {
+        // An editor object whose values were all rejected, or which held no
+        // keys at all, is not a card patch. Keeping it would count a card the
+        // page never touched and would make the spec report a write.
+        if (editor && Object.keys(editor).length > 0) {
           page.editors[slot] = { ...(page.editors[slot] ?? {}), ...editor };
         }
       }
@@ -544,12 +547,16 @@ export interface ApplyResult {
    */
   superseded?: boolean;
   /**
-   * True when the spec asked for no change, so the app wrote nothing.
+   * True when the app wrote nothing. The resolver sets it from the commit's own
+   * `write` decision on every result, so `nothingToApply: false` means the page
+   * changed.
    *
    * An empty spec, an empty `images` list, an empty `editors` object or a
    * `version` alone all resolve to `ok: true` with an empty `applied.cards`.
    * `ok` alone would then read as success, so the write decision travels with
-   * the result and every message asks it before it claims "Applied".
+   * the result and every message asks it before it claims "Applied". The flag
+   * also carries the other direction: a template-only or layout-only spec
+   * writes the page with no card patches, and must not read as "Not applied".
    */
   nothingToApply?: boolean;
   errors: string[];
@@ -585,38 +592,59 @@ export function isSuperseded(result: ApplyResult): boolean {
 /**
  * True when this apply wrote the page.
  *
- * `ok` alone is not enough: a superseded apply resolved a full plan, so it is
- * `ok`, but `applyInSequence` refused to commit it. A spec that asked for no
- * change is also `ok`, yet it wrote nothing. Every place that reports a
- * write — the result sentence and the applied summary — asks this function, so
- * they cannot tell different stories.
+ * The commit's write decision is the whole answer, so a spec that set only a
+ * template, a layout, the margins or a reset counts as a write even when it
+ * carried no card patch and reported problems. `ok` is not part of it: a call
+ * with problems still writes the values it could read. A superseded call is the
+ * one case where `ok` and a full plan mean nothing was written.
+ *
+ * A result built without the flag falls back to the old evidence: a failure
+ * with no card patches wrote nothing.
  */
 export function wasWritten(result: ApplyResult): boolean {
-  return result.ok && !isSuperseded(result) && result.nothingToApply !== true;
+  return !isSuperseded(result) && !wroteNothing(result);
+}
+
+/**
+ * The commit's write decision.
+ *
+ * The resolver sets `nothingToApply` on every result, so the sentence and the
+ * green summary read one value and cannot tell different stories.
+ */
+function wroteNothing(result: ApplyResult): boolean {
+  return (
+    result.nothingToApply ??
+    (!result.ok && result.applied.cards.length === 0)
+  );
 }
 
 /**
  * One sentence that tells the user what the last apply did.
  *
- * An apply with problems still writes the values it could read, so the panel
- * must not claim "Not applied" when the page changed. The reverse also holds:
- * an apply that was replaced wrote nothing, so it must not claim "Applied".
+ * The write decision comes from `nothingToApply`, which the resolver sets from
+ * the commit's own `write` flag. The card count is not a proxy for it: a spec
+ * that only sets a template, a layout, the margins or a reset rewrites the page
+ * with no card patches at all, so counting cards would call that real write
+ * "Not applied". An apply with problems still writes the values it could read,
+ * so it must not claim "Not applied" when the page changed. The reverse also
+ * holds: an apply that was replaced wrote nothing, so it must not claim
+ * "Applied".
  */
 export function applyResultMessage(result: ApplyResult): string {
   const cards = result.applied.cards.length;
   if (isSuperseded(result)) {
     return "Not applied. A newer apply call replaced this one.";
   }
-  if (result.ok && result.nothingToApply) {
-    return "Nothing to apply.";
+  // The commit's own decision, so the sentence and the write agree.
+  if (wroteNothing(result)) {
+    return result.ok ? "Nothing to apply." : `Not applied. ${result.errors.length} error(s) below.`;
   }
   if (result.ok) {
     return cards > 0 ? `Applied to ${cards} card(s).` : "Applied.";
   }
-  if (cards === 0) {
-    return `Not applied. ${result.errors.length} error(s) below.`;
-  }
-  return `Applied to ${cards} card(s) with ${result.errors.length} problem(s) — the page changed. See below.`;
+  return cards > 0
+    ? `Applied to ${cards} card(s) with ${result.errors.length} problem(s) — the page changed. See below.`
+    : `Applied with ${result.errors.length} problem(s) — the page changed. See below.`;
 }
 
 /**
