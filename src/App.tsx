@@ -25,7 +25,14 @@ import {
   stateToPageSpec,
   type ApplyResult,
 } from "./pageSpec";
-import { marginsAfterCommit, resolvePageSpec, statesAfterCommit } from "./pageSpecApply";
+import {
+  marginsAfterCommit,
+  resolvePageSpec,
+  statesAfterCommit,
+  statesFromTemplate,
+} from "./pageSpecApply";
+import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
+import { inlineImageAsDataUrl } from "./inlineImage";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -714,17 +721,11 @@ setActiveState(prev => ({
   const loadComprehensiveTemplate = useCallback((template: ComprehensiveTemplate) => {
     setLayoutMode(template.layoutMode);
     setCanvasMargins(template.canvasMargins);
-    
-    // Ensure imageDataUrl is null for all editor states (images not saved in templates)
-    const restoredEditorStates: Record<string, EditorState> = {};
-    (Object.keys(template.editorStates) as Array<keyof typeof template.editorStates>).forEach((key) => {
-      restoredEditorStates[key] = {
-        ...template.editorStates[key],
-        imageDataUrl: null, // Images must be re-uploaded
-      };
-    });
-    
-    setEditorStates(restoredEditorStates as Record<"top-left" | "top-right" | "bottom-left" | "bottom-right", EditorState>);
+
+    // One rule for both paths: pageSpecApply.statesFromTemplate drops the
+    // pictures, which a template never stores, so this and the spec API cannot
+    // drift apart.
+    setEditorStates(statesFromTemplate(template));
     
     // Also update active editor if needed based on layout
     if (template.layoutMode !== "current") {
@@ -934,32 +935,9 @@ setActiveState(prev => ({
   }, []);
 
   // ---- Page spec API: set template + settings + images + text in one call ----
-  const inlineImage = useCallback(
-    async (source: string, warnings: string[]): Promise<string> => {
-      if (!/^https?:/i.test(source)) return source;
-      try {
-        const response = await fetch(source, { mode: "cors" });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
-        if (!blob.type.startsWith("image/")) {
-          throw new Error(`server sent ${blob.type || "an unknown type"}`);
-        }
-        return await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(reader.error ?? new Error("read failed"));
-          reader.readAsDataURL(blob);
-        });
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        warnings.push(
-          `image ${source}: could not inline (${reason}) — used as-is, so printing may fail`,
-        );
-        return source;
-      }
-    },
-    [],
-  );
+  // One controller per apply. A newer apply aborts the downloads the older one
+  // still waits for, so a superseded call cannot hold the panel open.
+  const inlineAbort = useRef<AbortController | null>(null);
 
   const applySeq = useRef(0);
 
@@ -973,13 +951,18 @@ setActiveState(prev => ({
     async (input: unknown): Promise<ApplyResult> => {
       const callId = applySeq.current + 1;
       applySeq.current = callId;
+      // The newer call wins, so stop the downloads the older one waits for.
+      inlineAbort.current?.abort();
+      const abort = new AbortController();
+      inlineAbort.current = abort;
 
       const { result, commit } = await resolvePageSpec({
         spec: input,
         templates: comprehensiveTemplates,
         layoutMode,
         initialEditorState,
-        inlineImage,
+        inlineImage: (source, warnings) =>
+          inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
         encodeQr,
         idPrefix: `api-${Date.now()}`,
       });
@@ -1008,7 +991,7 @@ setActiveState(prev => ({
       if (commit.layoutMode !== "current") setActiveEditor("top-left");
       return result;
     },
-    [comprehensiveTemplates, encodeQr, inlineImage, layoutMode],
+    [comprehensiveTemplates, encodeQr, layoutMode],
   );
 
   const currentSpec = useCallback(() => {
@@ -1021,44 +1004,39 @@ setActiveState(prev => ({
   );
 
   // Expose the API on window so a model, a script, or a console can drive it.
+  //
+  // The handle is built once and every method reads the state through a ref.
+  // A caller can cache it — `const p = window.imagePrinter` — and the second
+  // call still sees the layout the first call set. A handle rebuilt per render
+  // closed over one render's layout, so `apply({template})` then
+  // `apply({images})` through the same reference mapped the pictures onto the
+  // old layout.
+  const readPageApiState = useCallback(
+    (): PageApiState => ({
+      apply: applyPageSpec,
+      get: currentSpec,
+      href: () => window.location.href,
+      templates: () => comprehensiveTemplates,
+    }),
+    [applyPageSpec, comprehensiveTemplates, currentSpec],
+  );
+  const latestApiState = useRef(readPageApiState);
+  latestApiState.current = readPageApiState;
+
+  const apiHandle = useRef<ImagePrinterApi | null>(null);
+  if (!apiHandle.current) {
+    apiHandle.current = createImagePrinterApi(() => latestApiState.current());
+  }
+
   useEffect(() => {
-    const api = {
-      version: 1,
-      apply: (spec: unknown) => applyPageSpec(spec),
-      set: (spec: unknown) => applyPageSpec(spec),
-      get: () => currentSpec(),
-      toUrl: (spec?: unknown) => {
-        const built = buildSpecLink(window.location.href, spec ?? currentSpec());
-        if (!built.url) throw new Error(built.error ?? "could not build a link");
-        return built.url;
-      },
-      specFromUrl: (url?: string) => {
-        const target = url ? new URL(url, window.location.href) : window.location;
-        const source = extractSpecSource(target.search);
-        if (!source) return { spec: undefined, error: "no ?page= or ?specUrl= in that URL" };
-        if (source.type === "remote") {
-          return { spec: undefined, error: `remote spec: fetch ${source.url} and apply the JSON` };
-        }
-        const decoded = decodeSpecParam(source.raw);
-        return decoded.error ? { spec: undefined, error: decoded.error } : { spec: decoded.value };
-      },
-      // Only comprehensive templates can be named in spec.template, so only
-      // those are listed. A saved single-card template is not a page template.
-      listTemplates: () => ({
-        comprehensive: comprehensiveTemplates.map((template) => template.name),
-      }),
-      reset: () => applyPageSpec({ reset: true }),
-      help: () => {
-        console.info(API_HELP);
-        return API_HELP;
-      },
-    };
+    const api = apiHandle.current;
+    if (!api) return;
     (window as unknown as Record<string, unknown>).imagePrinter = api;
     return () => {
       const holder = window as unknown as Record<string, unknown>;
       if (holder.imagePrinter === api) delete holder.imagePrinter;
     };
-  }, [applyPageSpec, comprehensiveTemplates, currentSpec]);
+  }, []);
 
   // Load a page spec from the URL once, so a shared link opens ready to print.
   const urlSpecLoaded = useRef(false);

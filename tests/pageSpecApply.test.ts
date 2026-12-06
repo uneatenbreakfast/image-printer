@@ -11,6 +11,7 @@ import {
   marginsAfterCommit,
   resolvePageSpec,
   statesAfterCommit,
+  statesFromTemplate,
 } from "../src/pageSpecApply";
 import type { ComprehensiveTemplate, EditorState, EditorStates } from "../src/types";
 
@@ -326,5 +327,61 @@ describe("buildSpecUrl", () => {
     expect(built.url).toBeUndefined();
     expect(built.error).toContain(String(MAX_SPEC_URL_LENGTH));
     expect(built.error).toContain("specUrl");
+  });
+});
+
+describe("statesFromTemplate", () => {
+  const template = templates.find((candidate) => candidate.name === "instax-3")!;
+
+  it("drops every picture and keeps the card settings", () => {
+    const withPicture: ComprehensiveTemplate = {
+      ...template,
+      editorStates: {
+        ...template.editorStates,
+        "top-left": {
+          ...template.editorStates["top-left"],
+          imageDataUrl: "data:image/png;base64,AAAA",
+        },
+      },
+    };
+
+    const states = statesFromTemplate(withPicture);
+
+    expect(states["top-left"].imageDataUrl).toBeNull();
+    expect(states["top-right"].imageDataUrl).toBeNull();
+    expect(states["top-left"].borderThicknessBottom).toBe(
+      template.editorStates["top-left"].borderThicknessBottom,
+    );
+    expect(states["top-right"].scale).toBe(template.editorStates["top-right"].scale);
+  });
+
+  it("copies the nested text and QR arrays, so an edit cannot reach the template", () => {
+    const source = template.editorStates["top-left"];
+    const copy = statesFromTemplate(template)["top-left"];
+
+    expect(copy.texts).not.toBe(source.texts);
+    expect(copy.texts[0]).not.toBe(source.texts[0]);
+    expect(copy.qrCodes).not.toBe(source.qrCodes);
+
+    const textCount = source.texts.length;
+    copy.texts.push({
+      id: "later",
+      x: 1,
+      y: 1,
+      content: "x",
+      fontSize: 10,
+      fontFamily: "Arial",
+      fill: "#000000",
+    });
+    copy.qrCodes.push({
+      id: "later",
+      x: 1,
+      y: 1,
+      dataUrl: "data:image/png;base64,AAAA",
+      size: 10,
+    });
+
+    expect(source.texts).toHaveLength(textCount);
+    expect(source.qrCodes).toHaveLength(0);
   });
 });

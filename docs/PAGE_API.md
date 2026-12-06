@@ -127,7 +127,9 @@ card.
 `http(s)` images are fetched and inlined as data URLs so the print canvas stays
 clean. If the fetch fails (no CORS header, 404, offline) the URL is used as-is
 and a warning is returned — the page still shows the image, but printing may
-fail.
+fail. The same happens when a host never answers (the download is dropped after
+20 s), when a newer `apply` replaces the call, or when the picture is larger than
+15 MB.
 
 ## Other API calls
 
@@ -165,3 +167,13 @@ empty. Read `errors` before you claim the page is set.
   from the browser.
 - A card that the chosen layout does not show is still stored, and a warning is
   returned.
+- A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a
+  picture larger than 15 MB (`MAX_INLINE_IMAGE_BYTES`) is not read. Both keep the
+  plain URL and return a warning, so one slow or huge picture cannot hold the
+  call open.
+- A newer `apply` aborts the picture downloads of the older one. The older call
+  still resolves, with the warning "a newer apply replaced this one".
+- `window.imagePrinter` is one handle for the life of the page, and every call
+  reads the page as it is now. `const p = window.imagePrinter` stays valid after
+  a template or layout change, so `p.apply(a)` then `p.apply(b)` acts on the page
+  `a` left behind.

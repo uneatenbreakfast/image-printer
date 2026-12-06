@@ -96,14 +96,35 @@ function emptyResult(layoutMode: LayoutMode, errors: string[]): ApplyResult {
   };
 }
 
-function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
+/** Copy one template card, with no picture and no shared nested arrays. */
+function stateFromTemplate(state: EditorState): EditorState {
   return {
-    "top-left": { ...template.editorStates["top-left"], imageDataUrl: null },
-    "top-right": { ...template.editorStates["top-right"], imageDataUrl: null },
-    "bottom-left": { ...template.editorStates["bottom-left"], imageDataUrl: null },
-    "bottom-right": { ...template.editorStates["bottom-right"], imageDataUrl: null },
+    ...state,
+    // Images are not saved in a template; they come from the spec or the user.
+    imageDataUrl: null,
+    // Copied, so an edit of the page cannot write back into the template.
+    texts: (state.texts ?? []).map((text) => ({ ...text })),
+    qrCodes: (state.qrCodes ?? []).map((code) => ({ ...code })),
   };
 }
+
+/**
+ * Card states from a comprehensive template.
+ *
+ * The one rule for "a template becomes four cards": the layout settings are
+ * copied and the picture is dropped. `loadComprehensiveTemplate` in the app and
+ * `resolvePageSpec` here both call this, so the rule cannot drift.
+ */
+function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
+  return {
+    "top-left": stateFromTemplate(template.editorStates["top-left"]),
+    "top-right": stateFromTemplate(template.editorStates["top-right"]),
+    "bottom-left": stateFromTemplate(template.editorStates["bottom-left"]),
+    "bottom-right": stateFromTemplate(template.editorStates["bottom-right"]),
+  };
+}
+
+export { statesFromTemplate };
 
 /**
  * Validate the spec, resolve the template, inline the images and encode the QR
