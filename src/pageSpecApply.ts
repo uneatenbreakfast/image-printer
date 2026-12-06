@@ -35,8 +35,8 @@ export { SUPERSEDED_WARNING };
 
 /** Fetch an image and return a data URL. Pushes a warning when it cannot. */
 export type InlineImageFn = (source: string, warnings: string[]) => Promise<string>;
-/** Encode QR content into a data URL. */
-export type EncodeQrFn = (content: string) => Promise<string>;
+/** Encode QR content into a data URL, at the size the card draws it. */
+export type EncodeQrFn = (content: string, size: number) => Promise<string>;
 
 export interface ResolvePageSpecInput {
   /** A spec object, or the JSON text of one. */
@@ -298,7 +298,9 @@ export async function resolvePageSpec(
         continue;
       }
       try {
-        qrMap[qr.id] = await input.encodeQr(qr.content);
+        // Encoded at the card's own size: the canvas draws the bitmap at
+        // `size`, so a 100 px raster stretched to 300 px may not scan.
+        qrMap[qr.id] = await input.encodeQr(qr.content, qr.size);
       } catch {
         errors.push(`qr "${qr.content}": could not be encoded`);
       }
@@ -394,4 +396,84 @@ export function marginsAfterCommit(
   const baseMargins =
     commit.base === "current" ? prevMargins : commit.baseMargins ?? DEFAULT_MARGINS;
   return { ...baseMargins, ...(commit.margins ?? {}) };
+}
+
+/**
+ * The page as it was last committed.
+ *
+ * React state is only readable on the next render. Two `await apply(...)` calls
+ * in one tick both saw the page from before the first call: the second call
+ * mapped its pictures onto the old layout and committed the page back. The
+ * commit callback writes this store synchronously, so every read — the next
+ * apply, `get()`, `toUrl()` — sees the page the last commit wrote, before React
+ * renders.
+ */
+export interface CommittedPage {
+  layoutMode: LayoutMode;
+  canvasMargins: CanvasMargins;
+  editorStates: EditorStates;
+}
+
+export interface CommittedPageStore {
+  /** The page as committed now. */
+  read: () => CommittedPage;
+  /** Apply one commit plan and return the page it produced. Synchronous. */
+  commit: (plan: PageSpecCommit, initialEditorState: EditorState) => CommittedPage;
+  /**
+   * Adopt page state that came from another path — a user edit, a Drive load or
+   * a template load — so the store stays the same page as the screen.
+   */
+  sync: (next: CommittedPage) => void;
+}
+
+export function createCommittedPage(initial: CommittedPage): CommittedPageStore {
+  let page = initial;
+  return {
+    read: () => page,
+    commit(plan, initialEditorState) {
+      page = {
+        layoutMode: plan.layoutMode,
+        // Merged against the page the last commit made, never against a render,
+        // so a chain of commits in one tick builds up correctly.
+        canvasMargins: marginsAfterCommit(page.canvasMargins, plan),
+        editorStates: statesAfterCommit(page.editorStates, plan, initialEditorState),
+      };
+      return page;
+    },
+    sync(next) {
+      page = next;
+    },
+  };
+}
+
+/**
+ * Resolve one apply against the page as committed now, then write it back
+ * through the same store.
+ *
+ * This is the composition the app uses, out of the React component so a test
+ * can run two applies in one tick with no render between them. The layout is
+ * read from the store at call time: a second call therefore maps its pictures
+ * onto the layout the first call committed, instead of the layout of the last
+ * render.
+ */
+export async function applyToCommittedPage(
+  store: CommittedPageStore,
+  sequence: ApplySequence,
+  input: unknown,
+  options: Omit<ResolvePageSpecInput, "spec" | "layoutMode">,
+  onCommit?: (page: CommittedPage) => void,
+): Promise<ApplyResult> {
+  return applyInSequence(
+    sequence,
+    () =>
+      resolvePageSpec({
+        ...options,
+        spec: input,
+        layoutMode: store.read().layoutMode,
+      }),
+    (plan) => {
+      const next = store.commit(plan, options.initialEditorState);
+      onCommit?.(next);
+    },
+  );
 }

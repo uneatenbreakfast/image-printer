@@ -25,12 +25,11 @@ import {
   type ApplyResult,
 } from "./pageSpec";
 import {
-  applyInSequence,
+  applyToCommittedPage,
   createApplySequence,
-  marginsAfterCommit,
-  resolvePageSpec,
-  statesAfterCommit,
+  createCommittedPage,
   statesFromTemplate,
+  type CommittedPageStore,
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
 import { inlineImageAsDataUrl } from "./inlineImage";
@@ -42,14 +41,19 @@ const PRINT_ASPECT_RATIO_HEIGHT = 400;
 const PRINT_PORTRAIT_WIDTH = 400;
 const PRINT_PORTRAIT_HEIGHT = 600;
 
+/** Size the "Add QR code" button gives a new code. */
+const QR_DEFAULT_SIZE = 100;
+
 /**
  * The one QR encoder.
  *
  * Both the "Add QR code" button and the page API use it, so the correction
- * level and the size cannot drift apart between the two paths.
+ * level cannot drift between the two paths. The raster is generated at the
+ * requested size: the canvas draws the picture at `size`, and a 100 px bitmap
+ * stretched to 300 px or more can fail to scan.
  */
-const encodeQr = (content: string) =>
-  QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: 100 });
+const encodeQr = (content: string, size: number = QR_DEFAULT_SIZE) =>
+  QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: size });
 
 /**
  * The one card state a fresh page uses. It lives in `types.ts` because
@@ -114,6 +118,29 @@ function App() {
     "bottom-left": initialEditorState,
     "bottom-right": initialEditorState,
   });
+
+  // The page the last commit wrote, readable before React renders.
+  //
+  // The page API reads this store, not `layoutMode`/`editorStates`, so a second
+  // `await apply(...)` in the same tick acts on the page the first call built.
+  // Reading the render closure made the second call map its pictures onto the
+  // old layout and commit the page back to one card.
+  const committedPage = useRef<CommittedPageStore | null>(null);
+  if (!committedPage.current) {
+    committedPage.current = createCommittedPage({
+      layoutMode,
+      canvasMargins,
+      editorStates,
+    });
+  }
+
+  // A user edit, a Drive load and a template load all write React state
+  // directly. Adopt that state, so the store is always the page on screen.
+  // A layout effect, not an effect: it runs before the paint, so an apply that
+  // resolves at the same time still merges against the edit the user just made.
+  useLayoutEffect(() => {
+    committedPage.current?.sync({ layoutMode, canvasMargins, editorStates });
+  }, [canvasMargins, editorStates, layoutMode]);
 
   const [userTemplates, setUserTemplates] = useState<Template[]>(() => {
     try {
@@ -489,14 +516,14 @@ setActiveState(prev => ({
         return;
       }
       try {
-        const qrDataUrl = await encodeQr(url);
+        const qrDataUrl = await encodeQr(url, QR_DEFAULT_SIZE);
         setActiveState((prev) => {
           const newQrCode: QrCodeElement = {
             id: `qrcode-${prev.qrCodes.length}-${Date.now()}`,
             x: 100, // Default position
             y: 100, // Default position
             dataUrl: qrDataUrl,
-            size: 100, // Default size
+            size: QR_DEFAULT_SIZE, // Default size
           };
           return { ...prev, qrCodes: [...prev.qrCodes, newQrCode] };
         });
@@ -945,45 +972,45 @@ setActiveState(prev => ({
 
   const applyPageSpec = useCallback(
     async (input: unknown): Promise<ApplyResult> => {
-      const result = await applyInSequence(
-        applySequence.current,
-        () => {
-          // The newer call wins, so stop the downloads the older one waits for.
-          inlineAbort.current?.abort();
-          const abort = new AbortController();
-          inlineAbort.current = abort;
+      // The newer call wins, so stop the downloads the older one waits for.
+      inlineAbort.current?.abort();
+      const abort = new AbortController();
+      inlineAbort.current = abort;
 
-          return resolvePageSpec({
-            spec: input,
-            templates: comprehensiveTemplates,
-            layoutMode,
-            initialEditorState,
-            inlineImage: (source, warnings) =>
-              inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
-            encodeQr,
-            idPrefix: `api-${Date.now()}`,
-          });
+      const result = await applyToCommittedPage(
+        committedPage.current!,
+        applySequence.current,
+        input,
+        {
+          templates: comprehensiveTemplates,
+          initialEditorState,
+          inlineImage: (source, warnings) =>
+            inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
+          encodeQr,
+          idPrefix: `api-${Date.now()}`,
         },
-        (commit) => {
-          // Functional updates: the state on screen now can hold an edit the
-          // user made while the images were downloading, and that edit must
-          // survive.
-          setLayoutMode(commit.layoutMode);
-          setCanvasMargins((prev) => marginsAfterCommit(prev, commit));
-          setEditorStates((prev) => statesAfterCommit(prev, commit, initialEditorState));
-          if (commit.layoutMode !== "current") setActiveEditor("top-left");
+        // The store is written first and synchronously, so the next call in
+        // this tick reads the page this commit made. It merges against the page
+        // on screen, which keeps an edit the user made while the images were
+        // downloading.
+        (next) => {
+          setLayoutMode(next.layoutMode);
+          setCanvasMargins(next.canvasMargins);
+          setEditorStates(next.editorStates);
+          if (next.layoutMode !== "current") setActiveEditor("top-left");
         },
       );
 
       console.info("[imagePrinter] apply", result);
       return result;
     },
-    [comprehensiveTemplates, layoutMode],
+    [comprehensiveTemplates],
   );
 
-  const currentSpec = useCallback(() => {
-    return stateToPageSpec({ layoutMode, canvasMargins, editorStates });
-  }, [canvasMargins, editorStates, layoutMode]);
+  const currentSpec = useCallback(
+    () => stateToPageSpec(committedPage.current!.read()),
+    [],
+  );
 
   const buildSpecUrl = useCallback(
     (spec: unknown) => buildSpecLink(window.location.href, spec),

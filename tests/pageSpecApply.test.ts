@@ -192,9 +192,38 @@ describe("resolvePageSpec work and counters", () => {
     expect(result.applied.images).toBe(2);
     expect(result.applied.texts).toBe(2);
     expect(result.applied.qrCodes).toBe(1);
-    expect(encodeQr).toHaveBeenCalledWith("https://x.test");
+    expect(encodeQr).toHaveBeenCalledWith("https://x.test", 100);
     expect(states["top-left"].qrCodes).toHaveLength(1);
     expect(states["top-left"].qrCodes[0].dataUrl).toBe(DATA_URL);
+  });
+
+  it("encodes each QR code at the size the card draws it", async () => {
+    // The raster used to be 100 px and stretched, so a 300 px code on screen
+    // came from a 100 px bitmap and could fail to scan.
+    const encodeQr = vi.fn(async (_content: string, size: number) => `data:${size}`);
+    const { result, states } = await apply(
+      {
+        editors: {
+          "top-left": {
+            qrCodes: [
+              { content: "https://x.test/big", size: 300 },
+              { content: "https://x.test/small" },
+            ],
+          },
+        },
+      },
+      { encodeQr },
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(encodeQr).toHaveBeenNthCalledWith(1, "https://x.test/big", 300);
+    // The default stays 100, so the button path and a plain spec agree.
+    expect(encodeQr).toHaveBeenNthCalledWith(2, "https://x.test/small", 100);
+    expect(states["top-left"].qrCodes.map((qr) => qr.dataUrl)).toEqual([
+      "data:300",
+      "data:100",
+    ]);
+    expect(states["top-left"].qrCodes.map((qr) => qr.size)).toEqual([300, 100]);
   });
 
   it("reports a QR code it cannot encode", async () => {

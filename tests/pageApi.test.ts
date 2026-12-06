@@ -1,7 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
 import { createImagePrinterApi, type PageApiState } from "../src/pageApi";
+import { createCommittedPage } from "../src/pageSpecApply";
+import { INITIAL_EDITOR_STATE } from "../src/types";
 import type { ApplyResult } from "../src/pageSpec";
-import type { ComprehensiveTemplate, LayoutMode } from "../src/types";
+import type {
+  ComprehensiveTemplate,
+  EditorStates,
+  LayoutMode,
+} from "../src/types";
 
 function result(layoutMode: LayoutMode): ApplyResult {
   return {
@@ -12,75 +18,115 @@ function result(layoutMode: LayoutMode): ApplyResult {
   };
 }
 
+function initialStates(): EditorStates {
+  return {
+    "top-left": { ...INITIAL_EDITOR_STATE },
+    "top-right": { ...INITIAL_EDITOR_STATE },
+    "bottom-left": { ...INITIAL_EDITOR_STATE },
+    "bottom-right": { ...INITIAL_EDITOR_STATE },
+  };
+}
+
 /**
  * A stand-in for the app.
  *
- * It copies what React does: each render builds a new state object that closes
- * over that render's values. `rebuild()` is the next render. A handle that keeps
- * the first object therefore answers with the first render's layout, which is
- * the bug this file guards.
+ * It copies the two facts that matter: an apply resolves the layout from the
+ * committed-page store at call time, and the commit writes that store at once.
+ * A render happens later, so no test here renders between two applies — that is
+ * the case the old code got wrong. A handle that closed over one render would
+ * answer with the first render's layout and nothing below would catch it.
  */
 function makeApp() {
+  const page = createCommittedPage({
+    layoutMode: "current",
+    canvasMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+    editorStates: initialStates(),
+  });
   const state = {
-    layoutMode: "current" as LayoutMode,
-    /** The layout each apply call saw when it ran. */
+    /** The layout each apply call saw when it started. */
     seen: [] as LayoutMode[],
     templates: [] as ComprehensiveTemplate[],
   };
 
-  let impl: PageApiState;
-  const rebuild = () => {
-    const layoutNow = state.layoutMode;
-    const templatesNow = state.templates;
-    impl = {
-      apply: vi.fn(async (spec: unknown) => {
-        state.seen.push(layoutNow);
-        const value = spec as { template?: string } | null;
-        if (value?.template === "instax-3") state.layoutMode = "4cards-portrait";
-        return result(state.layoutMode);
-      }),
-      get: () => ({ layoutMode: layoutNow }),
-      href: () => "https://printer.test/app/?keep=1",
-      templates: () => templatesNow,
-    };
+  const impl: PageApiState = {
+    apply: vi.fn(async (spec: unknown) => {
+      // Read at call time, like App.tsx does, not from a render.
+      const seen = page.read().layoutMode;
+      state.seen.push(seen);
+      const value = spec as { template?: string } | null;
+      if (value?.template === "instax-3") {
+        page.commit(
+          {
+            write: true,
+            layoutMode: "4cards-portrait",
+            base: "current",
+            patches: {},
+            qrDataUrls: {},
+          },
+          INITIAL_EDITOR_STATE,
+        );
+      }
+      return result(page.read().layoutMode);
+    }),
+    get: () => ({ layoutMode: page.read().layoutMode }),
+    href: () => "https://printer.test/app/?keep=1",
+    templates: () => state.templates,
   };
-  rebuild();
 
-  return {
-    state,
-    rebuild,
-    read: () => impl,
-    applyMock: () => impl.apply as unknown as ReturnType<typeof vi.fn>,
-  };
+  return { state, page, read: () => impl };
 }
 
 const instaxTemplate = { name: "instax-3" } as ComprehensiveTemplate;
 
 describe("one cached imagePrinter handle", () => {
-  it("applies twice through one reference and sees the layout the first call set", async () => {
+  it("applies twice in one tick and the second call reads the page the first one committed", async () => {
     const app = makeApp();
     const cached = createImagePrinterApi(app.read);
 
-    // A model or a console caches the handle, like this.
+    // No render between the calls: this is two awaits in one tick.
     await cached.apply({ template: "instax-3" });
-    // The app re-rendered with the new layout; the handle must not care.
-    app.rebuild();
-    await cached.apply({ images: ["a", "b", "c", "d"] });
+    const second = await cached.apply({ images: ["a", "b", "c", "d"] });
 
     expect(app.state.seen).toEqual(["current", "4cards-portrait"]);
+    // The second call must not map its pictures onto the old "current" layout.
+    expect(second.applied.layoutMode).toBe("4cards-portrait");
   });
 
-  it("reads the current page and the current address on every call", () => {
+  it("reads the page it just committed in the same tick", async () => {
     const app = makeApp();
     const cached = createImagePrinterApi(app.read);
 
     expect(cached.get()).toEqual({ layoutMode: "current" });
 
-    app.state.layoutMode = "4cards";
-    app.rebuild();
-    expect(cached.get()).toEqual({ layoutMode: "4cards" });
+    await cached.apply({ template: "instax-3" });
 
-    expect(cached.toUrl()).toContain("page=");
+    expect(cached.get()).toEqual({ layoutMode: "4cards-portrait" });
+  });
+
+  it("builds a link from the page it just committed, in the same tick", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    await cached.apply({ template: "instax-3" });
+    const link = cached.toUrl();
+
+    expect(cached.specFromUrl(link).spec).toEqual({ layoutMode: "4cards-portrait" });
+  });
+
+  it("adopts a page state written by another path, so a later call sees it", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    // A Drive load or a template load writes React state, and the app adopts it.
+    app.page.sync({
+      layoutMode: "2x3",
+      canvasMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+      editorStates: initialStates(),
+    });
+
+    await cached.apply({ images: ["a", "b"] });
+
+    expect(app.state.seen).toEqual(["2x3"]);
   });
 
   it("lists the templates on offer now, not the ones at build time", () => {
@@ -90,7 +136,6 @@ describe("one cached imagePrinter handle", () => {
     expect(cached.listTemplates()).toEqual({ comprehensive: [] });
 
     app.state.templates = [instaxTemplate];
-    app.rebuild();
     expect(cached.listTemplates()).toEqual({ comprehensive: ["instax-3"] });
   });
 
@@ -110,6 +155,6 @@ describe("one cached imagePrinter handle", () => {
 
     await cached.reset();
 
-    expect(app.applyMock()).toHaveBeenCalledWith({ reset: true });
+    expect(app.read().apply).toHaveBeenCalledWith({ reset: true });
   });
 });

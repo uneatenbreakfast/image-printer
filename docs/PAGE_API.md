@@ -118,7 +118,9 @@ Text entry:
 | `bold`, `italic`, `fontStyle` | boolean / string | Merged into font style. |
 
 QR entry: `content` (or `url`) to encode, **or** a ready `dataUrl`; plus `x`,
-`y` (default 100, 100) and `size` (default 100).
+`y` (default 100, 100) and `size` (default 100). The QR bitmap is generated at
+`size` pixels, so a code the card draws at 300 px is encoded at 300 px and does
+not come from a stretched 100 px raster.
 
 ## Images
 
@@ -222,6 +224,10 @@ supersede warning once, in that sentence.
 - A newer `apply` aborts the picture downloads of the older one. The older call
   still resolves, with the warning "a newer apply replaced this one".
 - `window.imagePrinter` is one handle for the life of the page, and every call
-  reads the page as it is now. `const p = window.imagePrinter` stays valid after
-  a template or layout change, so `p.apply(a)` then `p.apply(b)` acts on the page
-  `a` left behind.
+  reads the page as it is now — including inside one tick. The app keeps the
+  committed page in the store from `src/committedPage.ts`, and the commit writes
+  that store synchronously, so `await p.apply({template: "instax-3"})` then
+  `await p.apply({images: [a, b, c, d]})` with no render between them maps the
+  four pictures onto the template's four cards. `get()` and `toUrl()` right
+  after an apply also see the page that apply wrote, so a link is built from the
+  new page, not the previous one.
