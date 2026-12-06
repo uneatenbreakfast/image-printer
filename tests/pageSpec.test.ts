@@ -7,6 +7,7 @@ import {
   isImageSource,
   mergeEditorState,
   normalizePageSpec,
+  specSourceFor,
   stateToPageSpec,
 } from "../src/pageSpec";
 import type { EditorState, EditorStates, Slot } from "../src/types";
@@ -246,7 +247,6 @@ describe("spec URL transport", () => {
     expect(param).not.toMatch(/[+/=]/);
     expect(decodeSpecParam(param).value).toEqual(spec);
   });
-
   it("round-trips a large payload", () => {
     const spec = { editors: { "top-left": { image: `data:image/png;base64,${"A".repeat(200_000)}` } } };
     const decoded = decodeSpecParam(encodeSpecParam(spec));
@@ -267,6 +267,39 @@ describe("spec URL transport", () => {
     });
     expect(extractSpecSource("?specUrl=javascript:alert(1)")).toBeNull();
     expect(extractSpecSource("")).toBeNull();
+  });
+});
+
+describe("specSourceFor", () => {
+  it("says nothing when the address holds no spec", () => {
+    expect(specSourceFor("")).toEqual({ kind: "none" });
+    expect(specSourceFor("?keep=1")).toEqual({ kind: "none" });
+    expect(specSourceFor("?page=")).toEqual({ kind: "none" });
+  });
+
+  it("decodes an inline ?page= link", () => {
+    const spec = { layoutMode: "2x3", images: ["https://x.test/a.jpg"] };
+    const decision = specSourceFor(`?page=${encodeSpecParam(spec)}&keep=1`);
+    expect(decision).toEqual({ kind: "inline", spec });
+  });
+
+  it("names a remote ?specUrl= link", () => {
+    expect(specSourceFor("?specUrl=https://example.com/spec.json")).toEqual({
+      kind: "remote",
+      url: "https://example.com/spec.json",
+    });
+  });
+
+  it("reports a ?page= value that is not base64url JSON", () => {
+    const decision = specSourceFor("?page=!!!not-base64!!!");
+    expect(decision.kind).toBe("broken");
+    expect(decision.kind === "broken" && decision.error).toContain("base64url");
+  });
+
+  it("reports a ?specUrl= value that is not http(s)", () => {
+    const decision = specSourceFor("?specUrl=javascript:alert(1)");
+    expect(decision.kind).toBe("broken");
+    expect(decision.kind === "broken" && decision.error).toContain("not an http(s) URL");
   });
 });
 

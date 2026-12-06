@@ -20,12 +20,13 @@ import type {
 import {
   API_HELP,
   buildSpecUrl as buildSpecLink,
-  decodeSpecParam,
-  extractSpecSource,
+  specSourceFor,
   stateToPageSpec,
   type ApplyResult,
 } from "./pageSpec";
 import {
+  applyInSequence,
+  createApplySequence,
   marginsAfterCommit,
   resolvePageSpec,
   statesAfterCommit,
@@ -939,7 +940,8 @@ setActiveState(prev => ({
   // still waits for, so a superseded call cannot hold the panel open.
   const inlineAbort = useRef<AbortController | null>(null);
 
-  const applySeq = useRef(0);
+  // Ticket counter: only the newest apply call may write the page.
+  const applySequence = useRef(createApplySequence());
 
   const encodeQr = useCallback(
     (content: string) =>
@@ -949,46 +951,37 @@ setActiveState(prev => ({
 
   const applyPageSpec = useCallback(
     async (input: unknown): Promise<ApplyResult> => {
-      const callId = applySeq.current + 1;
-      applySeq.current = callId;
-      // The newer call wins, so stop the downloads the older one waits for.
-      inlineAbort.current?.abort();
-      const abort = new AbortController();
-      inlineAbort.current = abort;
+      const result = await applyInSequence(
+        applySequence.current,
+        () => {
+          // The newer call wins, so stop the downloads the older one waits for.
+          inlineAbort.current?.abort();
+          const abort = new AbortController();
+          inlineAbort.current = abort;
 
-      const { result, commit } = await resolvePageSpec({
-        spec: input,
-        templates: comprehensiveTemplates,
-        layoutMode,
-        initialEditorState,
-        inlineImage: (source, warnings) =>
-          inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
-        encodeQr,
-        idPrefix: `api-${Date.now()}`,
-      });
-
-      // A newer apply started while this one was fetching: the newer one wins,
-      // so this result is reported but nothing is written.
-      if (callId !== applySeq.current) {
-        return {
-          ...result,
-          warnings: [
-            ...result.warnings,
-            "a newer apply call replaced this one, so nothing here was written",
-          ],
-        };
-      }
+          return resolvePageSpec({
+            spec: input,
+            templates: comprehensiveTemplates,
+            layoutMode,
+            initialEditorState,
+            inlineImage: (source, warnings) =>
+              inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
+            encodeQr,
+            idPrefix: `api-${Date.now()}`,
+          });
+        },
+        (commit) => {
+          // Functional updates: the state on screen now can hold an edit the
+          // user made while the images were downloading, and that edit must
+          // survive.
+          setLayoutMode(commit.layoutMode);
+          setCanvasMargins((prev) => marginsAfterCommit(prev, commit));
+          setEditorStates((prev) => statesAfterCommit(prev, commit, initialEditorState));
+          if (commit.layoutMode !== "current") setActiveEditor("top-left");
+        },
+      );
 
       console.info("[imagePrinter] apply", result);
-
-      if (!commit.write) return result;
-
-      // Functional updates: the state on screen now can hold an edit the user
-      // made while the images were downloading, and that edit must survive.
-      setLayoutMode(commit.layoutMode);
-      setCanvasMargins((prev) => marginsAfterCommit(prev, commit));
-      setEditorStates((prev) => statesAfterCommit(prev, commit, initialEditorState));
-      if (commit.layoutMode !== "current") setActiveEditor("top-left");
       return result;
     },
     [comprehensiveTemplates, encodeQr, layoutMode],
@@ -1039,19 +1032,20 @@ setActiveState(prev => ({
   }, []);
 
   // Load a page spec from the URL once, so a shared link opens ready to print.
+  // The decision (nothing / inline / remote / broken) comes from
+  // `specSourceFor`, which is unit-tested; this effect only acts on it.
   const urlSpecLoaded = useRef(false);
   useEffect(() => {
     if (urlSpecLoaded.current) return;
     urlSpecLoaded.current = true;
-    const source = extractSpecSource(window.location.search);
-    if (!source) return;
-    if (source.type === "inline") {
-      const decoded = decodeSpecParam(source.raw);
-      if (decoded.error) {
-        console.error(`[imagePrinter] ${decoded.error}`);
-        return;
-      }
-      void applyPageSpec(decoded.value);
+    const source = specSourceFor(window.location.search);
+    if (source.kind === "none") return;
+    if (source.kind === "broken") {
+      console.error(`[imagePrinter] ${source.error}`);
+      return;
+    }
+    if (source.kind === "inline") {
+      void applyPageSpec(source.spec);
       return;
     }
     void fetch(source.url)

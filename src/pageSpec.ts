@@ -665,6 +665,34 @@ export function extractSpecSource(search: string): SpecSource | null {
 }
 
 /**
+ * What the page must do with the address it was opened at.
+ *
+ * The app calls this once at load; `window.imagePrinter.specFromUrl` calls it
+ * for a link it was handed. One rule for both, and no DOM needed to test it.
+ */
+export type SpecSourceDecision =
+  | { kind: "none" }
+  | { kind: "inline"; spec: unknown }
+  | { kind: "remote"; url: string }
+  | { kind: "broken"; error: string };
+
+/** Read a query string into the one decision the caller must act on. */
+export function specSourceFor(search: string): SpecSourceDecision {
+  const source = extractSpecSource(search);
+  if (!source) {
+    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const remote = params.get("specUrl");
+    // A specUrl that is not http(s) is a mistake worth naming, not a silence.
+    if (remote) return { kind: "broken", error: `specUrl: "${remote}" is not an http(s) URL` };
+    return { kind: "none" };
+  }
+  if (source.type === "remote") return { kind: "remote", url: source.url };
+  const decoded = decodeSpecParam(source.raw);
+  if (decoded.error) return { kind: "broken", error: decoded.error };
+  return { kind: "inline", spec: decoded.value };
+}
+
+/**
  * Longest `?page=` link the app hands out.
  *
  * The link carries the whole spec, so a page with `data:` images (one phone

@@ -127,6 +127,66 @@ function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
 export { statesFromTemplate };
 
 /**
+ * Warning a superseded apply reports. It is a constant, not a literal in the
+ * React component, so a test can name it.
+ */
+export const SUPERSEDED_WARNING =
+  "a newer apply call replaced this one, so nothing here was written";
+
+/** One apply call's ticket. `isCurrent()` says whether a newer call has started. */
+export interface ApplySequenceTicket {
+  id: number;
+  isCurrent: () => boolean;
+}
+
+/** Tickets for apply calls, so an older call cannot write over a newer one. */
+export interface ApplySequence {
+  next: () => ApplySequenceTicket;
+}
+
+/**
+ * A counter of apply calls.
+ *
+ * Each call takes a ticket. Only the newest ticket stays current, so a slow
+ * call that resolves after a newer one can tell that it lost.
+ */
+export function createApplySequence(): ApplySequence {
+  let current = 0;
+  return {
+    next() {
+      current += 1;
+      const id = current;
+      return { id, isCurrent: () => id === current };
+    },
+  };
+}
+
+/** The result a superseded apply reports: its own result, plus the warning. */
+export function supersededResult(result: ApplyResult): ApplyResult {
+  return { ...result, warnings: [...result.warnings, SUPERSEDED_WARNING] };
+}
+
+/**
+ * Resolve and commit one apply, and refuse to commit a superseded one.
+ *
+ * This is the whole "a newer apply wins" rule, out of the React component so it
+ * can be tested without a DOM. `work` does the slow part (template lookup,
+ * image downloads, QR encoding). `commit` writes the page. When a newer apply
+ * started while `work` ran, `commit` is not called at all.
+ */
+export async function applyInSequence(
+  sequence: ApplySequence,
+  work: () => Promise<ResolvePageSpecResult>,
+  commit: (plan: PageSpecCommit) => void,
+): Promise<ApplyResult> {
+  const ticket = sequence.next();
+  const { result, commit: plan } = await work();
+  if (!ticket.isCurrent()) return supersededResult(result);
+  if (plan.write) commit(plan);
+  return result;
+}
+
+/**
  * Validate the spec, resolve the template, inline the images and encode the QR
  * codes. The caller commits the returned plan, and reports the returned result.
  */

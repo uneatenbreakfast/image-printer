@@ -165,6 +165,11 @@ empty. Read `errors` before you claim the page is set.
   Host the JSON and use `?specUrl=` for those pages.
 - `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
   from the browser.
+- A link the app cannot use is reported, not ignored: a `?page=` value that is
+  not base64url JSON, or a `?specUrl=` value that is not `http(s)`, logs one
+  `[imagePrinter]` error and applies nothing. `specSourceFor` in
+  `src/pageSpec.ts` makes that decision, and tests cover all four cases
+  (nothing, inline, remote, broken).
 - A card that the chosen layout does not show is still stored, and a warning is
   returned.
 - A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a

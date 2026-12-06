@@ -11,8 +11,7 @@
 import {
   API_HELP,
   buildSpecUrl,
-  decodeSpecParam,
-  extractSpecSource,
+  specSourceFor,
   type ApplyResult,
 } from "./pageSpec";
 import type { ComprehensiveTemplate } from "./types";
@@ -66,15 +65,20 @@ export function createImagePrinterApi(read: () => PageApiState): ImagePrinterApi
     specFromUrl: (url) => {
       const state = read();
       const target = url ? new URL(url, state.href()) : new URL(state.href());
-      const source = extractSpecSource(target.search);
-      if (!source) return { spec: undefined, error: "no ?page= or ?specUrl= in that URL" };
-      if (source.type === "remote") {
-        return { spec: undefined, error: `remote spec: fetch ${source.url} and apply the JSON` };
+      const source = specSourceFor(target.search);
+      switch (source.kind) {
+        case "inline":
+          return { spec: source.spec };
+        case "broken":
+          return { spec: undefined, error: source.error };
+        case "remote":
+          return {
+            spec: undefined,
+            error: `remote spec: fetch ${source.url} and apply the JSON`,
+          };
+        default:
+          return { spec: undefined, error: "no ?page= or ?specUrl= in that URL" };
       }
-      const decoded = decodeSpecParam(source.raw);
-      return decoded.error
-        ? { spec: undefined, error: decoded.error }
-        : { spec: decoded.value };
     },
     // Only comprehensive templates can be named in spec.template, so only
     // those are listed. A saved single-card template is not a page template.

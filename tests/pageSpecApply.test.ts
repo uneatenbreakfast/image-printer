@@ -8,12 +8,21 @@ import {
   type ApplyResult,
 } from "../src/pageSpec";
 import {
+  applyInSequence,
+  createApplySequence,
   marginsAfterCommit,
   resolvePageSpec,
   statesAfterCommit,
   statesFromTemplate,
+  SUPERSEDED_WARNING,
+  type PageSpecCommit,
 } from "../src/pageSpecApply";
-import type { ComprehensiveTemplate, EditorState, EditorStates } from "../src/types";
+import type {
+  ComprehensiveTemplate,
+  EditorState,
+  EditorStates,
+  LayoutMode,
+} from "../src/types";
 
 const DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -383,5 +392,111 @@ describe("statesFromTemplate", () => {
 
     expect(source.texts).toHaveLength(textCount);
     expect(source.qrCodes).toHaveLength(0);
+  });
+});
+
+describe("applyInSequence", () => {
+  it("retires the older ticket as soon as a newer call starts", () => {
+    const sequence = createApplySequence();
+    const first = sequence.next();
+    expect(first.isCurrent()).toBe(true);
+
+    const second = sequence.next();
+    expect(second.id).toBeGreaterThan(first.id);
+    expect(first.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(true);
+  });
+
+  it("writes the page when no newer call started", async () => {
+    let layoutMode: LayoutMode = "current";
+    const result = await applyInSequence(
+      createApplySequence(),
+      () =>
+        resolvePageSpec({
+          spec: { layoutMode: "2x3", images: ["https://x.test/a.jpg"] },
+          templates,
+          layoutMode: "current",
+          initialEditorState: baseState,
+        }),
+      (plan) => {
+        layoutMode = plan.layoutMode;
+      },
+    );
+
+    expect(layoutMode).toBe("2x3");
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("writes nothing when an older apply resolves after a newer one", async () => {
+    const sequence = createApplySequence();
+    // The page as the app holds it: layout plus the four card states.
+    const page: { layoutMode: LayoutMode; states: EditorStates } = {
+      layoutMode: "current",
+      states: baseStates,
+    };
+    const commit = (plan: PageSpecCommit) => {
+      page.layoutMode = plan.layoutMode;
+      page.states = statesAfterCommit(page.states, plan, baseState);
+    };
+
+    // The older call finishes its downloads only when the test says so, so the
+    // newer call wins the race exactly as it does in the app.
+    let releaseOlder = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseOlder = resolve;
+    });
+
+    const older = applyInSequence(
+      sequence,
+      async () => {
+        const resolved = await resolvePageSpec({
+          spec: {
+            layoutMode: "2x3",
+            images: ["https://x.test/old-1.jpg", "https://x.test/old-2.jpg"],
+          },
+          templates,
+          layoutMode: "current",
+          initialEditorState: baseState,
+        });
+        await gate;
+        return resolved;
+      },
+      commit,
+    );
+
+    const newer = await applyInSequence(
+      sequence,
+      () =>
+        resolvePageSpec({
+          spec: {
+            template: "instax-3",
+            images: [
+              "https://x.test/new-1.jpg",
+              "https://x.test/new-2.jpg",
+              "https://x.test/new-3.jpg",
+              "https://x.test/new-4.jpg",
+            ],
+          },
+          templates,
+          layoutMode: "current",
+          initialEditorState: baseState,
+        }),
+      commit,
+    );
+
+    releaseOlder();
+    const superseded = await older;
+
+    // The newer layout and the newer cards are still on the page.
+    expect(newer.warnings).toEqual([]);
+    expect(page.layoutMode).toBe("4cards-portrait");
+    expect(page.states["top-left"].imageDataUrl).toBe("https://x.test/new-1.jpg");
+    expect(page.states["top-right"].imageDataUrl).toBe("https://x.test/new-2.jpg");
+    expect(page.states["bottom-left"].imageDataUrl).toBe("https://x.test/new-3.jpg");
+    expect(page.states["bottom-right"].imageDataUrl).toBe("https://x.test/new-4.jpg");
+
+    // The older call reports its own result and says it wrote nothing.
+    expect(superseded.applied.layoutMode).toBe("2x3");
+    expect(superseded.warnings).toContain(SUPERSEDED_WARNING);
   });
 });
