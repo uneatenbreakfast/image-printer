@@ -14,7 +14,9 @@ Three ways in, same spec:
    JSON at load.
 
 The spec is also available as `window.imagePrinter.get()`, so a caller can read
-the current page, change part of it, and apply it back.
+the current page, change part of it, and apply it back. `get()` lists only the
+cards the layout shows, so that round trip returns no warning about hidden cards
+and a real warning stays easy to see.
 
 ## Quick example
 
@@ -207,8 +209,12 @@ supersede warning once, in that sentence.
   uses the same sentence as a manual apply (`applyResultMessage`), so both entry
   points report one result the same way. `linkApplyNotice` in
   `src/specBootstrap.ts` builds it, and a test covers the warning-only result.
-- A card that the chosen layout does not show is still stored, and a warning is
-  returned.
+  The label follows the write, like the panel: a replaced call reads "was not
+  applied: a newer apply call replaced it", and a spec that changed nothing
+  reads "changed nothing". The supersede warning prints once, not twice.
+- A card that a hand-written spec names but the chosen layout does not show is
+  still stored, and a warning is returned. `get()` never writes such a card, so
+  a snapshot applied back produces that warning only for a spec you wrote.
 - A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a
   picture larger than 15 MB (`MAX_INLINE_IMAGE_BYTES`) is not read. Both keep the
   plain URL and return a warning, so one slow or huge picture cannot hold the

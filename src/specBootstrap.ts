@@ -10,7 +10,14 @@
  * puts them on screen, so the person who opened the link sees that it failed.
  */
 
-import { applyResultMessage, specSourceFor, type ApplyResult } from "./pageSpec";
+import {
+  SUPERSEDED_WARNING,
+  applyResultMessage,
+  isSuperseded,
+  specSourceFor,
+  wasWritten,
+  type ApplyResult,
+} from "./pageSpec";
 import { loadRemoteSpec, type RemoteSpecOptions } from "./remoteSpec";
 
 /** What the address bar asks the app to do. */
@@ -28,19 +35,37 @@ export type SpecBootstrap =
  * must see that, so warnings alone open the panel too. The sentence comes from
  * `applyResultMessage`, the same one the panel prints for a manual apply, so
  * both entry points report the same result the same way.
+ *
+ * The label asks `wasWritten` and `isSuperseded`, exactly as `applyResultView`
+ * does. A replaced apply wrote nothing, so its label must not say "was applied"
+ * above a sentence that says "Not applied". The supersede warning is dropped
+ * from the details because `applyResultMessage` already prints that sentence.
  */
 export function linkApplyNotice(
   from: "inline" | "remote",
   result: ApplyResult,
 ): string | null {
-  if (result.errors.length === 0 && result.warnings.length === 0) return null;
+  const superseded = isSuperseded(result);
   const hasErrors = result.errors.length > 0;
+  const written = wasWritten(result);
+  if (!superseded && !hasErrors && result.warnings.length === 0 && written) {
+    return null;
+  }
   const subject = from === "remote" ? "The spec file" : "The link's spec";
-  const label = hasErrors
-    ? `${subject} was not fully applied.`
-    : `${subject} was applied, with warnings.`;
-  const details = hasErrors ? result.errors : result.warnings;
-  return `${label} ${applyResultMessage(result)} ${details.join(" ")}`.trim();
+  const details = (hasErrors ? result.errors : result.warnings).filter(
+    (detail) => detail !== SUPERSEDED_WARNING,
+  );
+  const head = superseded
+    ? // One sentence for one fact: `applyResultMessage` would repeat it.
+      `${subject} was not applied: a newer apply call replaced it.`
+    : `${
+        hasErrors
+          ? `${subject} was not fully applied.`
+          : !written
+            ? `${subject} changed nothing.`
+            : `${subject} was applied, with warnings.`
+      } ${applyResultMessage(result)}`;
+  return `${head} ${details.join(" ")}`.trim();
 }
 
 /** Read `search`, decode an inline spec or load a hosted one, bounded. */

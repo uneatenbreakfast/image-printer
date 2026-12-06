@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { linkApplyNotice, loadPageSpecFromSearch } from "../src/specBootstrap";
 import { encodeSpecParam, type ApplyResult } from "../src/pageSpec";
+import { supersededResult } from "../src/pageSpecApply";
 import { REMOTE_SPEC_TIMEOUT_MS } from "../src/remoteSpec";
 
 /** A response that answers with one JSON body. */
@@ -193,5 +194,56 @@ describe("linkApplyNotice", () => {
     const notice = linkApplyNotice("inline", result);
     expect(notice).toContain("the page changed");
     expect(notice).not.toContain("Not applied.");
+  });
+
+  it("does not claim a write for an apply a newer call replaced", () => {
+    // The label asked `errors.length` only before, so this result read "was
+    // applied, with warnings" above "Not applied", and printed the supersede
+    // warning twice.
+    const result = supersededResult(
+      applyResult({
+        applied: {
+          layoutMode: "4cards-portrait",
+          cards: ["top-left", "top-right", "bottom-left", "bottom-right"],
+          template: null,
+          images: 4,
+          texts: 0,
+          qrCodes: 0,
+        },
+      }),
+    );
+
+    const notice = linkApplyNotice("inline", result);
+
+    expect(notice).toBe(
+      "The link's spec was not applied: a newer apply call replaced it.",
+    );
+    expect(notice).not.toContain("was applied, with warnings");
+    expect(notice).not.toContain("Applied to 4 card(s).");
+    // The fact appears once, not in the label and again in the details.
+    expect(notice?.match(/newer apply call/g)).toHaveLength(1);
+  });
+
+  it("keeps a real warning beside the replaced sentence", () => {
+    const result = supersededResult(
+      applyResult({
+        warnings: ["image https://example.com/a.jpg: could not inline (the host refused)"],
+      }),
+    );
+
+    const notice = linkApplyNotice("remote", result);
+
+    expect(notice).toContain("The spec file was not applied: a newer apply call replaced it.");
+    expect(notice).toContain("could not inline");
+    expect(notice?.match(/newer apply call/g)).toHaveLength(1);
+  });
+
+  it("reports a link that changed nothing, and does not call it applied", () => {
+    const result = applyResult({ nothingToApply: true });
+
+    const notice = linkApplyNotice("inline", result);
+
+    expect(notice).toBe("The link's spec changed nothing. Nothing to apply.");
+    expect(notice).not.toContain("was applied");
   });
 });

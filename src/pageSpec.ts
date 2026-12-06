@@ -671,14 +671,21 @@ export function applyResultView(result: ApplyResult): {
   };
 }
 
-/** Snapshot the app state as a spec, so a caller can read and edit it. */
+/**
+ * Snapshot the app state as a spec, so a caller can read and edit it.
+ *
+ * Only the cards the current layout shows are written. A card the layout hides
+ * has no place on the page, so a snapshot that listed all four would warn on
+ * its own round trip ("layout does not show it, so it stays hidden") and bury a
+ * real warning, such as a picture the browser could not inline.
+ */
 export function stateToPageSpec(input: {
   layoutMode: LayoutMode;
   canvasMargins: CanvasMargins;
   editorStates: EditorStates;
 }): PageSpecInput & { editors: Partial<Record<Slot, SpecEditorInput>> } {
   const editors: Partial<Record<Slot, SpecEditorInput>> = {};
-  for (const slot of ALL_SLOTS) {
+  for (const slot of LAYOUT_SLOTS[input.layoutMode]) {
     const state = input.editorStates[slot];
     editors[slot] = {
       image: state.imageDataUrl,
@@ -832,7 +839,7 @@ export function buildSpecUrl(baseHref: string, spec: unknown): SpecUrlResult {
 export const API_HELP = `window.imagePrinter — set the page from JSON.
 
   await imagePrinter.apply(spec)   apply a page spec; returns {ok, errors, warnings, applied}
-  imagePrinter.get()               current page as a spec
+  imagePrinter.get()               current page as a spec (cards the layout shows)
   imagePrinter.toUrl(spec?)        link (?page=<base64url>); throws when the spec is too big
   imagePrinter.specFromUrl(url?)   read a spec out of a link
   imagePrinter.listTemplates()     comprehensive template names usable in spec.template

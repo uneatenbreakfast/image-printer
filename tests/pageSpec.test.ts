@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  LAYOUT_MODES,
   LAYOUT_SLOTS,
   decodeSpecParam,
   encodeSpecParam,
@@ -10,6 +11,7 @@ import {
   specSourceFor,
   stateToPageSpec,
 } from "../src/pageSpec";
+import { resolvePageSpec } from "../src/pageSpecApply";
 import type { EditorState, EditorStates, Slot } from "../src/types";
 
 const DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
@@ -314,7 +316,7 @@ describe("specSourceFor", () => {
 });
 
 describe("stateToPageSpec", () => {
-  it("snapshots every card so a caller can edit and re-apply", () => {
+  it("snapshots the cards the layout shows, so a caller can edit and re-apply", () => {
     const states: EditorStates = {
       ...baseStates,
       "top-left": {
@@ -355,7 +357,63 @@ describe("stateToPageSpec", () => {
       fontStyle: "bold",
     });
     expect(first.qrCodes?.[0]).toMatchObject({ dataUrl: DATA_URL, size: 30 });
-    expect(Object.keys(spec.editors)).toHaveLength(4);
+    // "2x3" shows two cards. A snapshot of a hidden card would warn on its own
+    // round trip, so it is not written at all.
+    expect(Object.keys(spec.editors)).toEqual(["top-left", "top-right"]);
+  });
+
+  it("writes one record for every card in the 4-card layouts", () => {
+    const spec = stateToPageSpec({
+      layoutMode: "4cards",
+      canvasMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+      editorStates: baseStates,
+    });
+    expect(Object.keys(spec.editors)).toEqual(LAYOUT_SLOTS["4cards"]);
+  });
+
+  it("round-trips through the resolver with no warning on every layout", async () => {
+    // The documented "read the current page, change part of it, apply it back"
+    // flow. A hidden-card warning here would bury a real warning, such as a
+    // picture the browser could not inline.
+    for (const layoutMode of LAYOUT_MODES) {
+      const spec = stateToPageSpec({
+        layoutMode,
+        canvasMargins: { top: 1, bottom: 2, left: 3, right: 4 },
+        editorStates: {
+          ...baseStates,
+          "top-left": {
+            ...baseState,
+            imageDataUrl: DATA_URL,
+            texts: [
+              {
+                id: "text-1",
+                x: 4,
+                y: 5,
+                content: "Caption",
+                fontSize: 14,
+                fontFamily: "Arial",
+                fill: "#010101",
+              },
+            ],
+          },
+        },
+      });
+      const { result } = await resolvePageSpec({
+        spec,
+        templates: [],
+        layoutMode,
+        initialEditorState: baseState,
+      });
+      expect({ layoutMode, errors: result.errors }).toEqual({
+        layoutMode,
+        errors: [],
+      });
+      expect({ layoutMode, warnings: result.warnings }).toEqual({
+        layoutMode,
+        warnings: [],
+      });
+      expect(result.applied.cards).toEqual(LAYOUT_SLOTS[layoutMode]);
+    }
   });
 
   it("survives a snapshot then normalize round trip", () => {
