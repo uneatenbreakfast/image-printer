@@ -8,67 +8,11 @@ import {
   getDriveFileId,
   setDriveFileId,
 } from '../drive';
-
-// Re-defining these types from App.tsx to avoid circular dependencies.
-// In a larger app, this would be in a shared types file.
-interface TextElement {
-  id: string;
-  x: number;
-  y: number;
-  content: string;
-  fontSize: number;
-  fontFamily: string;
-  fill: string;
-  fontStyle?: string;
-}
-
-interface EditorState {
-  imageDataUrl: string | null;
-  borderColor: string;
-  borderThicknessTop: number;
-  borderThicknessBottom: number;
-  borderThicknessLeft: number;
-  borderThicknessRight: number;
-  cornerRadius: number;
-  texts: any[];
-  qrCodes: any[];
-  scale: number;
-  rotation: number;
-  contrast: number;
-  brightness: number;
-  defaultTextContent: string;
-  defaultTextFontSize: number;
-  defaultTextColor: string;
-}
-
-interface Template {
-  name: string;
-  borderColor: string;
-  borderThicknessTop: number;
-  borderThicknessBottom: number;
-  borderThicknessLeft: number;
-  borderThicknessRight: number;
-  cornerRadius: number;
-  contrast: number;
-  brightness: number;
-  defaultTextContent: string;
-  defaultTextFontSize: number;
-  defaultTextColor: string;
-  texts: TextElement[];
-  thumbnailDataUrl?: string; // New optional property for thumbnail
-  isDefault?: boolean;
-}
-
-// Comprehensive template interface
-interface ComprehensiveTemplate {
-  name: string;
-  layoutMode: 'current' | '2x3' | '4cards' | '4cards-portrait';
-  canvasMargins: { top: number; bottom: number; left: number; right: number };
-  editorStates: Record<'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', EditorState>;
-  thumbnailDataUrl?: string;
-  createdAt: string;
-  isDefault?: boolean;
-}
+import type {
+  ComprehensiveTemplate,
+  EditorState,
+  Template,
+} from '../types';
 
 interface ControlsProps {
   onImageUpload: (imageDataUrl: string) => void;

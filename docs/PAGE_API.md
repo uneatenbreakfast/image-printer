@@ -1,0 +1,162 @@
+# Page API — set a whole printed page from JSON
+
+The app exposes one JSON contract that sets the **template**, the **settings**,
+the **images** and the **text** of a page in a single call. It exists so a
+language model, a script, or a person can prepare a page without clicking
+through the controls.
+
+Three ways in, same spec:
+
+1. `window.imagePrinter.apply(spec)` — from the browser console, a test, or an
+   automation tool.
+2. A link: `?page=<base64url JSON>` — opens the app with the page already built.
+3. A remote file: `?specUrl=https://example.com/page.json` — the app fetches the
+   JSON at load.
+
+The spec is also available as `window.imagePrinter.get()`, so a caller can read
+the current page, change part of it, and apply it back.
+
+## Quick example
+
+```js
+await imagePrinter.apply({
+  template: "instax-3",
+  layoutMode: "4cards-portrait",
+  canvasMargins: { top: 8, bottom: 8, left: 6, right: 6 },
+  images: [
+    "https://example.com/one.jpg",
+    "https://example.com/two.jpg",
+    "https://example.com/three.jpg",
+    "https://example.com/four.jpg",
+  ],
+  editors: {
+    "top-left": {
+      borderColor: "#111111",
+      borderThickness: 4,
+      cornerRadius: 10,
+      texts: [
+        { text: "Garage sale", x: 12, y: 10, fontSize: 22, bold: true }
+      ],
+      qrCodes: [{ content: "https://example.com/sale", x: 8, y: 150, size: 60 }]
+    }
+  }
+});
+```
+
+The call answers:
+
+```json
+{
+  "ok": true,
+  "errors": [],
+  "warnings": [],
+  "applied": {
+    "layoutMode": "4cards-portrait",
+    "cards": ["top-left", "top-right", "bottom-left", "bottom-right"],
+    "template": "instax-3",
+    "images": 4,
+    "texts": 1,
+    "qrCodes": 1
+  }
+}
+```
+
+## Spec fields
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `version` | `1` | Optional. Any other value gives a warning. |
+| `template` | string | Name of a saved comprehensive template. Sets layout, margins and card settings before the rest of the spec applies. Case-insensitive. |
+| `layoutMode` | string | `current` (1 card), `2x3` (2 cards), `4cards` (4 cards), `4cards-portrait` (4 cards). Defaults to the template's layout, else the layout on screen. |
+| `canvasMargins` | object | `{ top, bottom, left, right }` in canvas pixels, each `>= 0`. |
+| `images` | string[] | Images for the visible cards, in reading order. |
+| `editors` | object | Per-card settings, keyed by card name. |
+| `reset` | boolean | Clear all four cards before applying. A template, if named, still applies after the clear. |
+
+Card names: `top-left`, `top-right`, `bottom-left`, `bottom-right`.
+Card order: left to right, then top to bottom.
+
+| Layout | Cards shown |
+| --- | --- |
+| `current` | `top-left` |
+| `2x3` | `top-left`, `top-right` |
+| `4cards` | all four |
+| `4cards-portrait` | all four |
+
+### `editors.<card>`
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `image` | string \| null | `http(s)` URL, `data:image/...` URL, or `null` to clear. |
+| `scale` | number | 0.05 – 20 |
+| `rotation` | number | degrees |
+| `contrast` | number | −100 – 100 |
+| `brightness` | number | −1 – 1 |
+| `borderColor` | string | CSS color, for example `#111111`. |
+| `borderThickness` | number | Shorthand: same thickness on all four sides. |
+| `borderThicknessTop` / `Bottom` / `Left` / `Right` | number | Per side. Wins over the shorthand. |
+| `cornerRadius` | number | 0 – 10000 |
+| `texts` | array | Replaces the card's whole text list. |
+| `qrCodes` | array | Replaces the card's whole QR list. |
+| `defaultTextContent` | string | Text used when the UI adds a new text element. |
+| `defaultTextFontSize` | number | 1 – 400 |
+| `defaultTextColor` | string | CSS color. |
+
+Text entry:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `text` or `content` | string | Required. |
+| `x`, `y` | number | Position in card pixels. Default 50, 50. |
+| `fontSize` | number | Default 20. |
+| `color` or `fill` | string | Default `#000000`. |
+| `fontFamily` | string | Default `Arial`. |
+| `bold`, `italic`, `fontStyle` | boolean / string | Merged into font style. |
+
+QR entry: `content` (or `url`) to encode, **or** a ready `dataUrl`; plus `x`,
+`y` (default 100, 100) and `size` (default 100).
+
+## Images
+
+`images` fills the visible cards in reading order. An explicit
+`editors.<card>.image` wins for that card.
+
+`http(s)` images are fetched and inlined as data URLs so the print canvas stays
+clean. If the fetch fails (no CORS header, 404, offline) the URL is used as-is
+and a warning is returned — the page still shows the image, but printing may
+fail.
+
+## Other API calls
+
+| Call | Result |
+| --- | --- |
+| `imagePrinter.apply(spec)` / `imagePrinter.set(spec)` | Applies the spec. Takes an object or a JSON string. Returns a `Promise` of the result above. |
+| `imagePrinter.get()` | The current page as a spec. Change it, then apply it back. |
+| `imagePrinter.toUrl(spec?)` | Link that opens the app with that spec. Uses the current page when no spec is given. |
+| `imagePrinter.specFromUrl(url?)` | Reads a spec out of a `?page=` link. |
+| `imagePrinter.listTemplates()` | `{ comprehensive: [...], saved: [...] }` — the names `template` accepts. |
+| `imagePrinter.reset()` | Clears the page. |
+| `imagePrinter.help()` | Prints a short version of this contract. |
+
+## Errors
+
+Bad values do not stop the call. Each problem is reported in `errors` with its
+path, for example:
+
+```json
+{ "ok": false, "errors": ["spec.editors.top-left.scale: expected a number"] }
+```
+
+The rest of the valid spec still applies. `ok` is `true` only when `errors` is
+empty. Read `errors` before you claim the page is set.
+
+## Limits
+
+- Images must be `http(s)`, `data:image/...`, or `blob:` URLs. Other schemes are
+  rejected.
+- `?page=` carries the spec in the URL. Large inlined images make long links; use
+  `?specUrl=` for big pages.
+- `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
+  from the browser.
+- A card that the chosen layout does not show is still stored, and a warning is
+  returned.

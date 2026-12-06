@@ -1,5 +1,5 @@
 import Konva from "konva";
-import React, { useState, useRef, useCallback, useMemo, useLayoutEffect } from "react";
+import React, { useState, useRef, useCallback, useEffect, useMemo, useLayoutEffect } from "react";
 import { useReactToPrint } from "react-to-print";
 import "./App.css";
 import Editor from "./components/Editor";
@@ -10,50 +10,36 @@ import {
   imagePrinterComprehensiveTemplatesDefaults
 } from "./defaultTemplates";
 import { driveReadSlot, driveWriteSlot, driveListSlots } from "./drive";
+import type {
+  CanvasMargins,
+  ComprehensiveTemplate,
+  EditorState,
+  EditorStates,
+  LayoutMode,
+  QrCodeElement,
+  Slot,
+  Template,
+  TextElement,
+} from "./types";
+import { ALL_SLOTS } from "./types";
+import { DEFAULT_MARGINS, LAYOUT_SLOTS } from "./pageSpec";
+import {
+  API_HELP,
+  decodeSpecParam,
+  encodeSpecParam,
+  extractSpecSource,
+  mergeEditorState,
+  normalizePageSpec,
+  stateToPageSpec,
+  type ApplyResult,
+  type NormalizedEditor,
+} from "./pageSpec";
+import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
 const PRINT_ASPECT_RATIO_HEIGHT = 400;
 const PRINT_PORTRAIT_WIDTH = 400;
 const PRINT_PORTRAIT_HEIGHT = 600;
-
-interface TextElement {
-  id: string;
-  x: number;
-  y: number;
-  content: string;
-  fontSize: number;
-  fontFamily: string;
-  fill: string;
-  fontStyle?: string; // 'bold', 'italic', etc.
-}
-
-interface QrCodeElement {
-  id: string;
-  x: number;
-  y: number;
-  dataUrl: string; // The generated QR code image Data URL
-  size: number; // Size of the QR code on canvas
-}
-
-interface EditorState {
-  imageDataUrl: string | null;
-  borderColor: string;
-  borderThicknessTop: number;
-  borderThicknessBottom: number;
-  borderThicknessLeft: number;
-  borderThicknessRight: number;
-  cornerRadius: number;
-  texts: TextElement[];
-  qrCodes: QrCodeElement[]; // New property for QR codes
-  scale: number;
-  rotation: number;
-  contrast: number; // -100 to 100 (Konva Contrast filter)
-  brightness: number; // -1 to 1 (Konva Brighten filter)
-  // Default text properties for new text elements
-  defaultTextContent: string;
-  defaultTextFontSize: number;
-  defaultTextColor: string;
-}
 
 const initialEditorState: EditorState = {
   imageDataUrl: null,
@@ -74,39 +60,8 @@ const initialEditorState: EditorState = {
   defaultTextColor: "#FF0000",
 };
 
-// Interface for saved templates
-interface Template {
-  name: string;
-  // All properties from EditorState except imageDataUrl, scale, and rotation
-  borderColor: string;
-  borderThicknessTop: number;
-  borderThicknessBottom: number;
-  borderThicknessLeft: number;
-  borderThicknessRight: number;
-  cornerRadius: number;
-  contrast: number;
-  brightness: number;
-  defaultTextContent: string;
-  defaultTextFontSize: number;
-  defaultTextColor: string;
-  texts: TextElement[]; // Now saving text elements
-  thumbnailDataUrl?: string; // New optional property for thumbnail
-  isDefault?: boolean;
-}
-
-// Interface for comprehensive templates that save EVERYTHING
-interface ComprehensiveTemplate {
-  name: string;
-  layoutMode: "current" | "2x3" | "4cards" | "4cards-portrait";
-  canvasMargins: { top: number; bottom: number; left: number; right: number };
-  editorStates: Record<"top-left" | "top-right" | "bottom-left" | "bottom-right", EditorState>;
-  thumbnailDataUrl?: string;
-  createdAt: string;
-  isDefault?: boolean;
-}
-
-const defaultTemplates: Template[] = JSON.parse(imagePrinterTemplatesDefault).map((t: any) => ({ ...t, isDefault: true }));
-const defaultComprehensiveTemplates: ComprehensiveTemplate[] = JSON.parse(imagePrinterComprehensiveTemplatesDefaults).map((t: any) => ({ ...t, isDefault: true }));
+const defaultTemplates: Template[] = (JSON.parse(imagePrinterTemplatesDefault) as Template[]).map((t) => ({ ...t, isDefault: true }));
+const defaultComprehensiveTemplates: ComprehensiveTemplate[] = (JSON.parse(imagePrinterComprehensiveTemplatesDefaults) as ComprehensiveTemplate[]).map((t) => ({ ...t, isDefault: true }));
 
 // Drive API client lives in ./drive (pure static, WebCrypto-signed JWT)
 
@@ -986,6 +941,267 @@ setActiveState(prev => ({
     }
   }, []);
 
+  // ---- Page spec API: set template + settings + images + text in one call ----
+  const inlineImage = useCallback(
+    async (source: string, warnings: string[]): Promise<string> => {
+      if (!/^https?:/i.test(source)) return source;
+      try {
+        const response = await fetch(source, { mode: "cors" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (!blob.type.startsWith("image/")) {
+          throw new Error(`server sent ${blob.type || "an unknown type"}`);
+        }
+        return await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+          reader.readAsDataURL(blob);
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        warnings.push(
+          `image ${source}: could not inline (${reason}) — used as-is, so printing may fail`,
+        );
+        return source;
+      }
+    },
+    [],
+  );
+
+  const applyPageSpec = useCallback(
+    async (input: unknown): Promise<ApplyResult> => {
+      const emptyApplied = {
+        layoutMode: layoutMode,
+        cards: [] as Slot[],
+        template: null,
+        images: 0,
+        texts: 0,
+        qrCodes: 0,
+      };
+      let raw: unknown = input;
+      if (typeof raw === "string") {
+        try {
+          raw = JSON.parse(raw);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            errors: [`spec: not valid JSON (${reason})`],
+            warnings: [],
+            applied: emptyApplied,
+          };
+        }
+      }
+
+      const { page, errors, warnings } = normalizePageSpec(raw, {
+        idPrefix: `api-${Date.now()}`,
+      });
+
+      let baseLayout: LayoutMode = layoutMode;
+      let baseMargins: CanvasMargins = { ...canvasMargins };
+      let baseStates: EditorStates = editorStates;
+      let usedTemplate: string | null = null;
+
+      if (page.reset) {
+        baseStates = {
+          "top-left": initialEditorState,
+          "top-right": initialEditorState,
+          "bottom-left": initialEditorState,
+          "bottom-right": initialEditorState,
+        };
+        baseMargins = { ...DEFAULT_MARGINS };
+      }
+
+      if (page.template) {
+        const template = comprehensiveTemplates.find(
+          (candidate) => candidate.name.toLowerCase() === page.template!.toLowerCase(),
+        );
+        if (!template) {
+          errors.push(
+            `template "${page.template}": not found. Known templates: ${comprehensiveTemplates
+              .map((candidate) => candidate.name)
+              .join(", ")}`,
+          );
+        } else {
+          usedTemplate = template.name;
+          baseLayout = template.layoutMode;
+          baseMargins = { ...template.canvasMargins };
+          // Comprehensive templates never store images; they must come from the spec.
+          baseStates = {
+            "top-left": { ...template.editorStates["top-left"], imageDataUrl: null },
+            "top-right": { ...template.editorStates["top-right"], imageDataUrl: null },
+            "bottom-left": { ...template.editorStates["bottom-left"], imageDataUrl: null },
+            "bottom-right": { ...template.editorStates["bottom-right"], imageDataUrl: null },
+          };
+        }
+      }
+
+      const layout = page.layoutMode ?? baseLayout;
+      const visibleSlots = LAYOUT_SLOTS[layout];
+      for (const slot of Object.keys(page.editors) as Slot[]) {
+        if (!visibleSlots.includes(slot)) {
+          warnings.push(
+            `card "${slot}": layout "${layout}" does not show it, so it stays hidden`,
+          );
+        }
+      }
+
+      const resolvedEditors: Partial<Record<Slot, NormalizedEditor>> = {};
+      const qrDataUrlsBySlot: Partial<Record<Slot, Record<string, string>>> = {};
+
+      for (const slot of Object.keys(page.editors) as Slot[]) {
+        const patch: NormalizedEditor = { ...page.editors[slot]! };
+        if (typeof patch.image === "string") {
+          patch.image = await inlineImage(patch.image, warnings);
+        }
+        const qrMap: Record<string, string> = {};
+        if (patch.qrCodes) {
+          for (const qr of patch.qrCodes) {
+            if (qr.dataUrl) {
+              qrMap[qr.id] = qr.dataUrl;
+              continue;
+            }
+            if (!qr.content) continue;
+            try {
+              qrMap[qr.id] = await QRCode.toDataURL(qr.content, {
+                errorCorrectionLevel: "H",
+                width: 100,
+              });
+            } catch {
+              errors.push(`qr "${qr.content}": could not be encoded`);
+            }
+          }
+        }
+        resolvedEditors[slot] = patch;
+        qrDataUrlsBySlot[slot] = qrMap;
+      }
+
+      const nextStates: EditorStates = { ...baseStates };
+      for (const slot of ALL_SLOTS) {
+        const patch = resolvedEditors[slot];
+        if (!patch) continue;
+        nextStates[slot] = mergeEditorState(
+          baseStates[slot],
+          patch,
+          qrDataUrlsBySlot[slot] ?? {},
+        );
+      }
+
+      const nextMargins: CanvasMargins = {
+        ...baseMargins,
+        ...(page.canvasMargins ?? {}),
+      };
+
+      setLayoutMode(layout);
+      setCanvasMargins(nextMargins);
+      setEditorStates(nextStates);
+      if (layout !== "current") setActiveEditor("top-left");
+
+      const cards = Object.keys(page.editors) as Slot[];
+      const images = cards.filter(
+        (slot) => typeof resolvedEditors[slot]?.image === "string",
+      ).length;
+      const texts = cards.reduce(
+        (total, slot) => total + (resolvedEditors[slot]?.texts?.length ?? 0),
+        0,
+      );
+      const qrCodes = cards.reduce(
+        (total, slot) => total + (resolvedEditors[slot]?.qrCodes?.length ?? 0),
+        0,
+      );
+
+      const result: ApplyResult = {
+        ok: errors.length === 0,
+        errors,
+        warnings,
+        applied: {
+          layoutMode: layout,
+          cards,
+          template: usedTemplate,
+          images,
+          texts,
+          qrCodes,
+        },
+      };
+      console.info("[imagePrinter] apply", result);
+      return result;
+    },
+    [canvasMargins, comprehensiveTemplates, editorStates, inlineImage, layoutMode],
+  );
+
+  const currentSpec = useCallback(() => {
+    return stateToPageSpec({ layoutMode, canvasMargins, editorStates });
+  }, [canvasMargins, editorStates, layoutMode]);
+
+  const buildSpecUrl = useCallback((spec: unknown) => {
+    const base = window.location.href.split("?")[0].split("#")[0];
+    return `${base}?page=${encodeSpecParam(spec)}`;
+  }, []);
+
+  // Expose the API on window so a model, a script, or a console can drive it.
+  useEffect(() => {
+    const api = {
+      version: 1,
+      apply: (spec: unknown) => applyPageSpec(spec),
+      set: (spec: unknown) => applyPageSpec(spec),
+      get: () => currentSpec(),
+      toUrl: (spec?: unknown) => buildSpecUrl(spec ?? currentSpec()),
+      specFromUrl: (url?: string) => {
+        const target = url ? new URL(url, window.location.href) : window.location;
+        const source = extractSpecSource(target.search);
+        if (!source) return { spec: undefined, error: "no ?page= or ?specUrl= in that URL" };
+        if (source.type === "remote") {
+          return { spec: undefined, error: `remote spec: fetch ${source.url} and apply the JSON` };
+        }
+        const decoded = decodeSpecParam(source.raw);
+        return decoded.error ? { spec: undefined, error: decoded.error } : { spec: decoded.value };
+      },
+      listTemplates: () => ({
+        comprehensive: comprehensiveTemplates.map((template) => template.name),
+        saved: templates.map((template) => template.name),
+      }),
+      reset: () => applyPageSpec({ reset: true }),
+      help: () => {
+        console.info(API_HELP);
+        return API_HELP;
+      },
+    };
+    (window as unknown as Record<string, unknown>).imagePrinter = api;
+    return () => {
+      const holder = window as unknown as Record<string, unknown>;
+      if (holder.imagePrinter === api) delete holder.imagePrinter;
+    };
+  }, [applyPageSpec, buildSpecUrl, comprehensiveTemplates, currentSpec, templates]);
+
+  // Load a page spec from the URL once, so a shared link opens ready to print.
+  const urlSpecLoaded = useRef(false);
+  useEffect(() => {
+    if (urlSpecLoaded.current) return;
+    urlSpecLoaded.current = true;
+    const source = extractSpecSource(window.location.search);
+    if (!source) return;
+    if (source.type === "inline") {
+      const decoded = decodeSpecParam(source.raw);
+      if (decoded.error) {
+        console.error(`[imagePrinter] ${decoded.error}`);
+        return;
+      }
+      void applyPageSpec(decoded.value);
+      return;
+    }
+    void fetch(source.url)
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json() as Promise<unknown>;
+      })
+      .then((spec) => applyPageSpec(spec))
+      .catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`[imagePrinter] specUrl ${source.url}: ${reason}`);
+      });
+  }, [applyPageSpec]);
+
   const handlePrint = useReactToPrint({
     contentRef: printContentRef,
     onBeforePrint: preparePrintContent,
@@ -1403,6 +1619,12 @@ setActiveState(prev => ({
           onListDriveSlots={handleListDriveSlots}
           onSetLoadSlot={(name: string) => { lastLoadedSlotRef.current = name; }}
           driveStatus={driveStatus}
+        />
+        <SpecPanel
+          onApply={applyPageSpec}
+          getCurrentSpec={currentSpec}
+          buildUrl={buildSpecUrl}
+          helpText={API_HELP}
         />
       </div>
       <div className="editor-panel" ref={editorPanelRef}>
