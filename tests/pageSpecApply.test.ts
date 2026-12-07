@@ -1031,6 +1031,55 @@ describe("a saved template or Drive file loaded by the app", () => {
     expect(store.read().canvasMargins).toEqual(instax.canvasMargins);
   });
 
+  /**
+   * The two doors must share one rule. If the spec path grows its own copy of
+   * the template check, the words it prints drift from the words the thumbnail
+   * click prints, and a fix lands on one path only.
+   */
+  it("gives the spec path and the template button the same words", async () => {
+    const damagedTemplates: Array<[string, Record<string, unknown>]> = [
+      ["an unknown layout and one bad side", { layoutMode: "4card", canvasMargins: { top: 3 } }],
+      ["no layout and no margins", { layoutMode: undefined, canvasMargins: undefined }],
+      ["a layout and a quoted side", { layoutMode: "2x3", canvasMargins: { bottom: "6" } }],
+    ];
+
+    for (const [label, over] of damagedTemplates) {
+      const template = stored(over);
+      const direct = templatePageSettings(template, "current");
+      const { result, commit } = await apply(
+        { template: "instax-3" },
+        { templates: [template], layoutMode: "current" },
+      );
+
+      // Same words, same layout, same margins: one rule, two callers.
+      expect({ label, warnings: result.warnings }).toEqual({
+        label,
+        warnings: direct.warnings,
+      });
+      expect(result.applied.layoutMode).toBe(direct.layoutMode);
+      expect(commit.baseMargins).toEqual(direct.canvasMargins);
+      expect(result.errors).toEqual([]);
+    }
+
+    // The fallback layout belongs to the screen, not to the template, so the
+    // spec must not ask for it and overwrite the live layout on commit.
+    const broken = stored({ layoutMode: "4card" });
+    const { commit } = await apply(
+      { template: "instax-3" },
+      { templates: [broken], layoutMode: "2x3" },
+    );
+    expect(templatePageSettings(broken, "2x3").layoutFromSaved).toBeUndefined();
+    expect(commit.layoutMode).toBeUndefined();
+    expect(commit.base).toBe("template");
+
+    // A sound template does name its layout, so the commit carries it.
+    const sound = templatePageSettings(instax, "current");
+    expect(sound.layoutFromSaved).toBe(instax.layoutMode);
+    const applied = await apply({ template: "instax-3" }, { templates: [instax] });
+    expect(applied.commit.layoutMode).toBe(instax.layoutMode);
+    expect(applied.result.warnings).toEqual([]);
+  });
+
   it("reads a Drive file's layout and margins through the same check", () => {
     // A Drive file saved by an older build: unknown layout, a quoted margin.
     const damaged = savedPageSettings(
@@ -1052,6 +1101,7 @@ describe("a saved template or Drive file loaded by the app", () => {
     );
     expect(clean).toEqual({
       layoutMode: "4cards-portrait",
+      layoutFromSaved: "4cards-portrait",
       canvasMargins: { top: 1, bottom: 2, left: 3, right: 4 },
       warnings: [],
     });

@@ -149,6 +149,12 @@ export function marginsFromTemplate(
 
 export interface SavedPageSettings {
   layoutMode: LayoutMode;
+  /**
+   * The layout the saved value named, and only when it is one the app can
+   * render. Absent when the saved value named none, so a caller can tell "the
+   * saved value asked for this" from "the layout on screen was kept".
+   */
+  layoutFromSaved?: LayoutMode;
   /** Absent when the saved value carries no margins, so the page keeps its own. */
   canvasMargins?: CanvasMargins;
   warnings: string[];
@@ -158,12 +164,16 @@ export interface SavedPageSettings {
  * The layout and margins a saved template gives the page.
  *
  * This is the rule the app uses when a person clicks a template thumbnail, and
- * the spec path uses it when a spec names a template. A stored template is never
- * validated on the way in, so a layout the app cannot render keeps the layout on
- * screen, and a missing or bad margin side takes its default. `undefined` in
- * either value used to reach the page: `LAYOUT_SLOTS[undefined].includes` and
- * `is not iterable` threw in `get()` / `toUrl()`, and `undefined * multiplier` =
- * `NaN` printed a blank sheet.
+ * the spec path uses it when a spec names a template, so the two entry points
+ * cannot drift. A stored template is never validated on the way in, so a layout
+ * the app cannot render keeps the layout on screen, and a missing or bad margin
+ * side takes its default. `undefined` in either value used to reach the page:
+ * `LAYOUT_SLOTS[undefined].includes` and `is not iterable` threw in `get()` /
+ * `toUrl()`, and `undefined * multiplier` = `NaN` printed a blank sheet.
+ *
+ * `layoutFromSaved` is set only when the template named a layout the app can
+ * render. A caller that must not overwrite the live layout with a fallback
+ * reads that field, not `layoutMode`.
  */
 export function templatePageSettings(
   template: ComprehensiveTemplate,
@@ -182,6 +192,7 @@ export function templatePageSettings(
   }
   return {
     layoutMode: layout ?? current,
+    layoutFromSaved: layout,
     canvasMargins: marginsFromTemplate(template, warnings),
     warnings,
   };
@@ -209,6 +220,7 @@ export function savedPageSettings(
   }
   return {
     layoutMode: layout ?? current,
+    layoutFromSaved: layout,
     canvasMargins:
       saved.canvasMargins === undefined
         ? undefined
@@ -437,22 +449,17 @@ export async function resolvePageSpec(
     } else {
       usedTemplate = template.name;
       base = "template";
-      // A saved template is never validated, so a layout it does not name must
-      // not be copied into the page. Fall back to the layout on screen.
-      const templateLayout = knownLayout(template.layoutMode);
-      if (templateLayout) {
-        baseLayout = templateLayout;
-        askedLayout = templateLayout;
-      } else {
-        const named =
-          typeof template.layoutMode === "string" && template.layoutMode
-            ? `"${template.layoutMode}" is not a known layout`
-            : "is missing";
-        warnings.push(
-          `template "${template.name}": layoutMode ${named}, so the layout on screen ("${baseLayout}") is kept`,
-        );
+      // One rule for the thumbnail click and the spec: `templatePageSettings`
+      // checks the saved layout and margins. `layoutFromSaved` is the layout the
+      // template actually named, so a bad one keeps the live layout instead of
+      // overwriting it during a download.
+      const fromTemplate = templatePageSettings(template, baseLayout);
+      warnings.push(...fromTemplate.warnings);
+      if (fromTemplate.layoutFromSaved) {
+        baseLayout = fromTemplate.layoutFromSaved;
+        askedLayout = fromTemplate.layoutFromSaved;
       }
-      baseMargins = marginsFromTemplate(template, warnings);
+      baseMargins = fromTemplate.canvasMargins;
       // Comprehensive templates never store images; they come from the spec.
       baseStates = statesFromTemplate(template);
     }

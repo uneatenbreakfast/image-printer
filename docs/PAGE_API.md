@@ -236,13 +236,17 @@ supersede warning once, in that sentence.
   `canvasMargins` side uses the default `0` for that side and returns a warning.
   So a damaged template cannot write `undefined` into the page, which used to
   make every later `apply`, `get()` and `toUrl()` throw.
-- The same rule guards the two paths a person uses. `templatePageSettings` in
-  `src/pageSpecApply.ts` runs when a template thumbnail is clicked, and
-  `savedPageSettings` runs when a page is loaded from Drive. An unknown layout
-  keeps the layout on screen, a bad margin side takes its default, and a Drive
-  file with no margins leaves the page's own margins alone. Each path warns once
-  per damaged value, and a module test proves the committed page stays readable
-  by `get()`, `toUrl()` and the print margins.
+- The same rule guards every path a saved template reaches the page by.
+  `templatePageSettings` in `src/pageSpecApply.ts` runs both when a template
+  thumbnail is clicked and when a spec names a template, so the two entry points
+  print the same words and cannot drift. `savedPageSettings` does the same for a
+  page loaded from Drive. An unknown layout keeps the layout on screen, a bad
+  margin side takes its default, and a Drive file with no margins leaves the
+  page's own margins alone. `layoutFromSaved` is the layout the saved value
+  actually named and is absent when it named none, so the spec path never asks
+  for a fallback layout and cannot overwrite the live one while pictures
+  download. Each path warns once per damaged value, and a module test proves the
+  committed page stays readable by `get()`, `toUrl()` and the print margins.
 - A saved card is data as well. `statesFromSaved` runs on the card states of a
   Drive file, and `statesFromTemplate` on the cards of a template: a card the
   file does not hold falls back to the first card it does hold, and then to a
