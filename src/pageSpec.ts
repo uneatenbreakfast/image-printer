@@ -16,7 +16,7 @@ import type {
   Slot,
   TextElement,
 } from "./types";
-import { ALL_SLOTS } from "./types";
+import { ALL_SLOTS, LIMITS } from "./types";
 
 export const LAYOUT_MODES: LayoutMode[] = [
   "current",
@@ -225,8 +225,8 @@ function normalizeTexts(
       y: num(entry.y, `${itemPath}.y`, errors, { fallback: 50 }) as number,
       content,
       fontSize: num(entry.fontSize, `${itemPath}.fontSize`, errors, {
-        min: 1,
-        max: 400,
+        min: LIMITS.textFontSize.min,
+        max: LIMITS.textFontSize.max,
         fallback: 20,
       }) as number,
       fontFamily:
@@ -274,8 +274,8 @@ function normalizeQrCodes(
       x: num(entry.x, `${itemPath}.x`, errors, { fallback: 100 }) as number,
       y: num(entry.y, `${itemPath}.y`, errors, { fallback: 100 }) as number,
       size: num(entry.size, `${itemPath}.size`, errors, {
-        min: 8,
-        max: 1000,
+        min: LIMITS.qrSize.min,
+        max: LIMITS.qrSize.max,
         fallback: 100,
       }) as number,
       ...(dataUrl ? { dataUrl } : {}),
@@ -312,11 +312,11 @@ function normalizeEditor(
   }
 
   const numbers: Array<[keyof SpecEditorInput, string, number | undefined, number | undefined]> = [
-    ["scale", `${path}.scale`, 0.05, 20],
-    ["rotation", `${path}.rotation`, -3600, 3600],
-    ["contrast", `${path}.contrast`, -100, 100],
-    ["brightness", `${path}.brightness`, -1, 1],
-    ["cornerRadius", `${path}.cornerRadius`, 0, 10000],
+    ["scale", `${path}.scale`, LIMITS.scale.min, LIMITS.scale.max],
+    ["rotation", `${path}.rotation`, LIMITS.rotation.min, LIMITS.rotation.max],
+    ["contrast", `${path}.contrast`, LIMITS.contrast.min, LIMITS.contrast.max],
+    ["brightness", `${path}.brightness`, LIMITS.brightness.min, LIMITS.brightness.max],
+    ["cornerRadius", `${path}.cornerRadius`, LIMITS.cornerRadius.min, LIMITS.cornerRadius.max],
   ];
   for (const [key, label, min, max] of numbers) {
     const parsed = num(entry[key], label, errors, { min, max });
@@ -329,8 +329,8 @@ function normalizeEditor(
   if (borderColor) editor.borderColor = borderColor;
 
   const allThickness = num(entry.borderThickness, `${path}.borderThickness`, errors, {
-    min: 0,
-    max: 5000,
+    min: LIMITS.borderThickness.min,
+    max: LIMITS.borderThickness.max,
   });
   const sides: Array<["Top" | "Bottom" | "Left" | "Right", string]> = [
     ["Top", `${path}.borderThicknessTop`],
@@ -341,8 +341,8 @@ function normalizeEditor(
   for (const [side, label] of sides) {
     const key = `borderThickness${side}` as const;
     const parsed = num(entry[key], label, errors, {
-      min: 0,
-      max: 5000,
+      min: LIMITS.borderThickness.min,
+      max: LIMITS.borderThickness.max,
       fallback: allThickness,
     });
     if (parsed !== undefined) editor[key] = parsed;
@@ -354,8 +354,8 @@ function normalizeEditor(
   if (qrCodes) editor.qrCodes = qrCodes;
 
   const fontSize = num(entry.defaultTextFontSize, `${path}.defaultTextFontSize`, errors, {
-    min: 1,
-    max: 400,
+    min: LIMITS.textFontSize.min,
+    max: LIMITS.textFontSize.max,
   });
   if (fontSize !== undefined) editor.defaultTextFontSize = fontSize;
   if (typeof entry.defaultTextContent === "string") {
@@ -423,8 +423,8 @@ export function normalizePageSpec(
       const margins: Partial<CanvasMargins> = {};
       for (const side of ["top", "bottom", "left", "right"] as const) {
         const parsed = num(spec.canvasMargins[side], `spec.canvasMargins.${side}`, errors, {
-          min: 0,
-          max: 5000,
+          min: LIMITS.canvasMargins.min,
+          max: LIMITS.canvasMargins.max,
         });
         if (parsed !== undefined) margins[side] = parsed;
       }
@@ -810,8 +810,11 @@ export function specSourceFor(search: string): SpecSourceDecision {
  *
  * The link carries the whole spec, so a page with `data:` images (one phone
  * photo is several MB) makes a link that browsers and chat apps refuse. Above
- * this length the app refuses the link and tells the caller to host the JSON
- * and use `?specUrl=` instead, because a silently truncated link is worse.
+ * this length the app refuses the link and says what works instead: http(s)
+ * image URLs, or a direct apply. Hosting the JSON and opening `?specUrl=` is not
+ * a way out for these pages: that file is capped at `MAX_SPEC_BYTES` (1 MB), and
+ * one inlined photo already passes the cap, so the same spec is refused there
+ * for the same reason.
  */
 export const MAX_SPEC_URL_LENGTH = 60_000;
 
@@ -828,8 +831,9 @@ export function buildSpecUrl(baseHref: string, spec: unknown): SpecUrlResult {
     return {
       error:
         `the link would be ${url.length} characters, over the ` +
-        `${MAX_SPEC_URL_LENGTH} character limit. A page with data: images is too big for a link — ` +
-        `host the JSON and open ?specUrl=https://… , or apply the spec directly.`,
+        `${MAX_SPEC_URL_LENGTH} character limit. A page with data: images is too big for a link, ` +
+        `and too big for a hosted ?specUrl= file (capped at 1 MB): ` +
+        `use http(s) image URLs, or apply the spec directly.`,
     };
   }
   return { url };
@@ -857,11 +861,17 @@ layoutMode: current (1 card) | 2x3 (2 cards) | 4cards (4) | 4cards-portrait (4).
 template sets layout and card settings first, so images[] fill the template's
 cards; layoutMode overrides it. Images fill cards in reading order. texts and
 qrCodes replace that card's list.
+Ranges (LIMITS in src/types.ts, the same numbers as the controls):
+scale ${LIMITS.scale.min}–${LIMITS.scale.max}, rotation ${LIMITS.rotation.min}–${LIMITS.rotation.max},
+contrast ${LIMITS.contrast.min}–${LIMITS.contrast.max}, brightness ${LIMITS.brightness.min}–${LIMITS.brightness.max},
+borderThickness ${LIMITS.borderThickness.min}–${LIMITS.borderThickness.max}, cornerRadius ${LIMITS.cornerRadius.min}–${LIMITS.cornerRadius.max},
+canvasMargins ${LIMITS.canvasMargins.min}–${LIMITS.canvasMargins.max}, fontSize ${LIMITS.textFontSize.min}–${LIMITS.textFontSize.max},
+QR size ${LIMITS.qrSize.min}–${LIMITS.qrSize.max}. A value outside its range is an error.
 A spec that names no change ({}, empty images[]) writes nothing: the result is
 ok with nothingToApply: true and the panel says "Nothing to apply."
-A link holds the whole spec: links over ${MAX_SPEC_URL_LENGTH} characters are refused, because
-data: images make multi-MB links. Host the JSON and use ?specUrl=https://… instead
-(a hosted spec is capped at 1 MB and 20 s, and a link that fails says why).
+A link holds the whole spec: links over ${MAX_SPEC_URL_LENGTH} characters are refused, and a hosted
+?specUrl= file is capped at 1 MB, so a spec with data: images fits neither.
+Use http(s) image URLs, or apply the spec directly. A link that fails says why.
 A saved template is never validated: one with no layoutMode keeps the layout on
 screen, and one with a missing margin side gets the default 0, each with a
 warning, so a damaged template cannot break the page.

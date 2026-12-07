@@ -65,6 +65,42 @@ export interface EditorState {
 export type EditorStates = Record<Slot, EditorState>;
 
 /**
+ * One range per page setting, in one place.
+ *
+ * The spec API (`normalizePageSpec`) and the controls both read this table, so a
+ * value the API accepts is a value a control can show. Two ranges for one
+ * setting was a real defect: the API took `scale: 12` and `canvasMargins.top:
+ * 5000`, the slider was clamped to 3 and 100, so the control showed a number the
+ * page did not hold, and a margin of 5000 made the print area negative.
+ *
+ * `min`/`max` are hard limits on both sides. `step` is the control's step only;
+ * the API accepts any finite number inside the range.
+ */
+export interface SettingLimit {
+  min: number;
+  max: number;
+  step: number;
+}
+
+/**
+ * The settings that carry a range. `qrSize` is API-only: the QR list in the
+ * controls has no size slider, so the table is its only limit.
+ */
+export const LIMITS = {
+  scale: { min: 0.1, max: 3, step: 0.05 },
+  rotation: { min: 0, max: 360, step: 1 },
+  contrast: { min: -100, max: 100, step: 1 },
+  brightness: { min: -1, max: 1, step: 0.05 },
+  borderThickness: { min: 0, max: 50, step: 1 },
+  cornerRadius: { min: 0, max: 100, step: 1 },
+  canvasMargins: { min: 0, max: 100, step: 1 },
+  textFontSize: { min: 10, max: 100, step: 1 },
+  qrSize: { min: 8, max: 1000, step: 1 },
+} as const satisfies Record<string, SettingLimit>;
+
+export type LimitName = keyof typeof LIMITS;
+
+/**
  * The card state a fresh page starts with, and the state a template card falls
  * back to when the saved template has no such card.
  *

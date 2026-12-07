@@ -72,7 +72,7 @@ The call answers:
 | `version` | `1` | Optional. Any other value gives a warning. |
 | `template` | string | Name of a saved comprehensive template. Sets layout, margins and card settings before the rest of the spec applies, so `images[]` fill the template's cards. Case-insensitive. |
 | `layoutMode` | string | `current` (1 card), `2x3` (2 cards), `4cards` (4 cards), `4cards-portrait` (4 cards). Defaults to the template's layout, else the layout on screen. |
-| `canvasMargins` | object | `{ top, bottom, left, right }` in canvas pixels, each `>= 0`. |
+| `canvasMargins` | object | `{ top, bottom, left, right }` in canvas pixels, each 0 – 100. |
 | `images` | string[] | Images for the visible cards, in reading order. |
 | `editors` | object | Per-card settings, keyed by card name. |
 | `reset` | boolean | Clear all four cards before applying. A template, if named, still applies after the clear. |
@@ -92,19 +92,24 @@ Card order: left to right, then top to bottom.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `image` | string \| null | `http(s)` URL, `data:image/...` URL, or `null` to clear. |
-| `scale` | number | 0.05 – 20 |
-| `rotation` | number | degrees |
+| `scale` | number | 0.1 – 3. The Scale slider holds the same range. |
+| `rotation` | number | 0 – 360 degrees, clockwise. The Rotation slider holds the same range. |
 | `contrast` | number | −100 – 100 |
 | `brightness` | number | −1 – 1 |
 | `borderColor` | string | CSS color, for example `#111111`. |
-| `borderThickness` | number | Shorthand: same thickness on all four sides. |
-| `borderThicknessTop` / `Bottom` / `Left` / `Right` | number | Per side. Wins over the shorthand. |
-| `cornerRadius` | number | 0 – 10000 |
+| `borderThickness` | number | 0 – 50. Shorthand: same thickness on all four sides. |
+| `borderThicknessTop` / `Bottom` / `Left` / `Right` | number | 0 – 50 each. Per side. Wins over the shorthand. |
+| `cornerRadius` | number | 0 – 100 |
 | `texts` | array | Replaces the card's whole text list. |
 | `qrCodes` | array | Replaces the card's whole QR list. |
 | `defaultTextContent` | string | Text used when the UI adds a new text element. |
-| `defaultTextFontSize` | number | 1 – 400 |
+| `defaultTextFontSize` | number | 10 – 100. The Font Size slider holds the same range. |
 | `defaultTextColor` | string | CSS color. |
+
+Every range above comes from one table, `LIMITS` in `src/types.ts`. The spec
+code and the sliders both read it, so the API cannot accept a value that a
+control cannot show. A value outside its range is an error that names the path
+and the bound, for example `spec.editors.top-left.scale: must be <= 3`.
 
 Text entry:
 
@@ -112,15 +117,15 @@ Text entry:
 | --- | --- | --- |
 | `text` or `content` | string | Required. |
 | `x`, `y` | number | Position in card pixels. Default 50, 50. |
-| `fontSize` | number | Default 20. |
+| `fontSize` | number | 10 – 100. Default 20. |
 | `color` or `fill` | string | Default `#000000`. |
 | `fontFamily` | string | Default `Arial`. |
 | `bold`, `italic`, `fontStyle` | boolean / string | Merged into font style. |
 
 QR entry: `content` (or `url`) to encode, **or** a ready `dataUrl`; plus `x`,
-`y` (default 100, 100) and `size` (default 100). The QR bitmap is generated at
-`size` pixels, so a code the card draws at 300 px is encoded at 300 px and does
-not come from a stretched 100 px raster.
+`y` (default 100, 100) and `size` (8 – 1000, default 100). The QR bitmap is
+generated at `size` pixels, so a code the card draws at 300 px is encoded at
+300 px and does not come from a stretched 100 px raster.
 
 ## Images
 
@@ -192,16 +197,21 @@ supersede warning once, in that sentence.
 - `?page=` carries the whole spec in the URL. The app refuses a link longer than
   60,000 characters (`MAX_SPEC_URL_LENGTH`) and says so, because a page with
   `data:` images is several MB and no browser or chat app keeps such a link.
-  Host the JSON and use `?specUrl=` for those pages.
-- `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
+  The message names the two routes that work: use `http(s)` image URLs so the
+  spec stays small, or apply the spec directly.
+- Hosting the JSON is **not** a way around that for a page with `data:` images.
+  `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
   from the browser. That fetch gives up after 20 s (`REMOTE_SPEC_TIMEOUT_MS`,
   the same deadline as a picture download), so a host that accepts the
   connection and never answers cannot leave the page unbuilt. The file is also
   capped at 1 MB (`MAX_SPEC_BYTES`): a declared `content-length` over the cap is
   refused before a byte is read, and a body that passes the cap with no declared
-  length is read in chunks and cancelled at the cap. A spec with four `data:`
-  pictures is a few hundred kilobytes, so the cap fits a real page and stops a
-  host that streams a large body into the tab.
+  length is read in chunks and cancelled at the cap. Base64 of one 800 KB photo
+  is about 1.1 MB, so the cap fits a spec with `http(s)` image URLs (a few
+  kilobytes) and small inlined thumbnails, but not a spec with a real photo
+  inlined. A test pins this: the spec that trips the link limit is also over the
+  cap, and the same page with `http(s)` image URLs loads through
+  `loadRemoteSpec`.
 - A link the app cannot use is reported, not ignored: a `?page=` value that is
   not base64url JSON, a `?specUrl=` value that is not `http(s)`, a spec file
   that answers 404, CORS-blocked, not JSON or over the 1 MB cap, or a spec that

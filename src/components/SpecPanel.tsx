@@ -151,9 +151,10 @@ const SpecPanel: React.FC<SpecPanelProps> = ({
             <code>imagePrinter.toUrl(spec)</code>.
           </p>
           <p style={{ fontSize: "0.85em", color: "#555" }}>
-            A link holds the whole spec, so a page with big inlined images is
-            too big for one. Host the JSON and open{" "}
-            <code>?specUrl=https://…</code> for those pages.
+            A link holds the whole spec, so a page with inlined{" "}
+            <code>data:</code> images is too big for one. A hosted{" "}
+            <code>?specUrl=</code> file is capped at 1 MB, so it cannot carry
+            them either: use http(s) image URLs, or apply the spec directly.
           </p>
           <textarea
             value={text}

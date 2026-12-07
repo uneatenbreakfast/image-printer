@@ -20,9 +20,12 @@ export const REMOTE_SPEC_TIMEOUT_MS = INLINE_IMAGE_TIMEOUT_MS;
 /**
  * Largest spec file read.
  *
- * A spec is JSON: a page with four `data:` pictures and full card settings is a
- * few hundred kilobytes. One megabyte leaves room for that and still stops a
- * host that streams a large body into the tab.
+ * The cap fits a spec whose pictures are `http(s)` URLs, which is a few
+ * kilobytes, plus small inlined thumbnails. It does not fit a spec with a real
+ * photo inlined: base64 of one 800 KB photo is about 1.1 MB, already over the
+ * cap. That is why a spec too big for a `?page=` link is told to use `http(s)`
+ * image URLs or a direct apply, not to host the same JSON — the hosted file
+ * would be refused here for the same reason.
  */
 export const MAX_SPEC_BYTES = 1024 * 1024;
 

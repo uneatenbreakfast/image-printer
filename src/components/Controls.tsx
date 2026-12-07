@@ -13,6 +13,7 @@ import type {
   EditorState,
   Template,
 } from '../types';
+import { LIMITS } from '../types';
 
 interface ControlsProps {
   onImageUpload: (imageDataUrl: string) => void;
@@ -476,9 +477,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Scale: {Math.round(activeState.scale * 100)}%</label>
               <input
                 type="range"
-                min="0.1"
-                max="3"
-                step="0.05"
+                data-limit="scale"
+                min={LIMITS.scale.min}
+                max={LIMITS.scale.max}
+                step={LIMITS.scale.step}
                 value={activeState.scale}
                 onChange={(e) => onScaleChange(Number(e.target.value))}
               />
@@ -487,8 +489,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Rotation: {activeState.rotation}°</label>
               <input
                 type="range"
-                min="0"
-                max="360"
+                data-limit="rotation"
+                min={LIMITS.rotation.min}
+                max={LIMITS.rotation.max}
+                step={LIMITS.rotation.step}
                 value={activeState.rotation}
                 onChange={(e) => onRotationChange(Number(e.target.value))}
               />
@@ -503,9 +507,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Contrast: {activeState.contrast}</label>
               <input
                 type="range"
-                min="-100"
-                max="100"
-                step="1"
+                data-limit="contrast"
+                min={LIMITS.contrast.min}
+                max={LIMITS.contrast.max}
+                step={LIMITS.contrast.step}
                 value={activeState.contrast}
                 onChange={(e) => onContrastChange(Number(e.target.value))}
               />
@@ -514,9 +519,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Brightness: {activeState.brightness.toFixed(2)}</label>
               <input
                 type="range"
-                min="-1"
-                max="1"
-                step="0.05"
+                data-limit="brightness"
+                min={LIMITS.brightness.min}
+                max={LIMITS.brightness.max}
+                step={LIMITS.brightness.step}
                 value={activeState.brightness}
                 onChange={(e) => onBrightnessChange(Number(e.target.value))}
               />
@@ -592,8 +598,10 @@ const Controls: React.FC<ControlsProps> = ({
               }px</label>
               <input
                 type="range"
-                min="0"
-                max="50"
+                data-limit="borderThickness"
+                min={LIMITS.borderThickness.min}
+                max={LIMITS.borderThickness.max}
+                step={LIMITS.borderThickness.step}
                 value={Math.round(
                   (activeState.borderThicknessTop +
                    activeState.borderThicknessBottom +
@@ -615,8 +623,10 @@ const Controls: React.FC<ControlsProps> = ({
                   <label>Top Thickness: {activeState.borderThicknessTop}px</label>
                   <input
                     type="range"
-                    min="0"
-                    max="50"
+                    data-limit="borderThickness"
+                    min={LIMITS.borderThickness.min}
+                    max={LIMITS.borderThickness.max}
+                    step={LIMITS.borderThickness.step}
                     value={activeState.borderThicknessTop}
                     onChange={(e) => onBorderThicknessTopChange(Number(e.target.value))}
                   />
@@ -625,8 +635,10 @@ const Controls: React.FC<ControlsProps> = ({
                   <label>Bottom Thickness: {activeState.borderThicknessBottom}px</label>
                   <input
                     type="range"
-                    min="0"
-                    max="50"
+                    data-limit="borderThickness"
+                    min={LIMITS.borderThickness.min}
+                    max={LIMITS.borderThickness.max}
+                    step={LIMITS.borderThickness.step}
                     value={activeState.borderThicknessBottom}
                     onChange={(e) => onBorderThicknessBottomChange(Number(e.target.value))}
                   />
@@ -635,8 +647,10 @@ const Controls: React.FC<ControlsProps> = ({
                   <label>Left Thickness: {activeState.borderThicknessLeft}px</label>
                   <input
                     type="range"
-                    min="0"
-                    max="50"
+                    data-limit="borderThickness"
+                    min={LIMITS.borderThickness.min}
+                    max={LIMITS.borderThickness.max}
+                    step={LIMITS.borderThickness.step}
                     value={activeState.borderThicknessLeft}
                     onChange={(e) => onBorderThicknessLeftChange(Number(e.target.value))}
                   />
@@ -645,8 +659,10 @@ const Controls: React.FC<ControlsProps> = ({
                   <label>Right Thickness: {activeState.borderThicknessRight}px</label>
                   <input
                     type="range"
-                    min="0"
-                    max="50"
+                    data-limit="borderThickness"
+                    min={LIMITS.borderThickness.min}
+                    max={LIMITS.borderThickness.max}
+                    step={LIMITS.borderThickness.step}
                     value={activeState.borderThicknessRight}
                     onChange={(e) => onBorderThicknessRightChange(Number(e.target.value))}
                   />
@@ -657,8 +673,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Corner Radius: {activeState.cornerRadius}px</label>
               <input
                 type="range"
-                min="0"
-                max="100"
+                data-limit="cornerRadius"
+                min={LIMITS.cornerRadius.min}
+                max={LIMITS.cornerRadius.max}
+                step={LIMITS.cornerRadius.step}
                 value={activeState.cornerRadius}
                 onChange={(e) => onCornerRadiusChange(Number(e.target.value))}
               />
@@ -682,8 +700,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Top: {canvasMargins.top}px</label>
               <input
                 type="range"
-                min="0"
-                max="100"
+                data-limit="canvasMargins"
+                min={LIMITS.canvasMargins.min}
+                max={LIMITS.canvasMargins.max}
+                step={LIMITS.canvasMargins.step}
                 value={canvasMargins.top}
                 onChange={(e) => onCanvasMarginTopChange(Number(e.target.value))}
               />
@@ -692,8 +712,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Bottom: {canvasMargins.bottom}px</label>
               <input
                 type="range"
-                min="0"
-                max="100"
+                data-limit="canvasMargins"
+                min={LIMITS.canvasMargins.min}
+                max={LIMITS.canvasMargins.max}
+                step={LIMITS.canvasMargins.step}
                 value={canvasMargins.bottom}
                 onChange={(e) => onCanvasMarginBottomChange(Number(e.target.value))}
               />
@@ -702,8 +724,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Left: {canvasMargins.left}px</label>
               <input
                 type="range"
-                min="0"
-                max="100"
+                data-limit="canvasMargins"
+                min={LIMITS.canvasMargins.min}
+                max={LIMITS.canvasMargins.max}
+                step={LIMITS.canvasMargins.step}
                 value={canvasMargins.left}
                 onChange={(e) => onCanvasMarginLeftChange(Number(e.target.value))}
               />
@@ -712,8 +736,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Right: {canvasMargins.right}px</label>
               <input
                 type="range"
-                min="0"
-                max="100"
+                data-limit="canvasMargins"
+                min={LIMITS.canvasMargins.min}
+                max={LIMITS.canvasMargins.max}
+                step={LIMITS.canvasMargins.step}
                 value={canvasMargins.right}
                 onChange={(e) => onCanvasMarginRightChange(Number(e.target.value))}
               />
@@ -740,8 +766,10 @@ const Controls: React.FC<ControlsProps> = ({
               <label>Font Size: {activeState.defaultTextFontSize}px</label>
               <input
                 type="range"
-                min="10"
-                max="100"
+                data-limit="textFontSize"
+                min={LIMITS.textFontSize.min}
+                max={LIMITS.textFontSize.max}
+                step={LIMITS.textFontSize.step}
                 value={activeState.defaultTextFontSize}
                 onChange={(e) => onDefaultTextFontSizeChange(Number(e.target.value))}
               />
