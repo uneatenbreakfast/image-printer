@@ -196,15 +196,29 @@ supersede warning once, in that sentence.
 - `?specUrl=` must be `http(s)` and must allow CORS, because the app fetches it
   from the browser. That fetch gives up after 20 s (`REMOTE_SPEC_TIMEOUT_MS`,
   the same deadline as a picture download), so a host that accepts the
-  connection and never answers cannot leave the page unbuilt.
+  connection and never answers cannot leave the page unbuilt. The file is also
+  capped at 1 MB (`MAX_SPEC_BYTES`): a declared `content-length` over the cap is
+  refused before a byte is read, and a body that passes the cap with no declared
+  length is read in chunks and cancelled at the cap. A spec with four `data:`
+  pictures is a few hundred kilobytes, so the cap fits a real page and stops a
+  host that streams a large body into the tab.
 - A link the app cannot use is reported, not ignored: a `?page=` value that is
   not base64url JSON, a `?specUrl=` value that is not `http(s)`, a spec file
-  that answers 404, CORS-blocked or not JSON, or a spec that fails to apply —
-  each one opens the "AI / API setup (JSON)" panel with the reason in a red
-  notice, and logs one `[imagePrinter]` error. `loadPageSpecFromSearch` in
-  `src/specBootstrap.ts` makes the decision and the load, `loadRemoteSpec` in
-  `src/remoteSpec.ts` owns the deadline, and tests cover nothing, inline,
-  remote, 404, not-JSON, broken-value and a host that never answers.
+  that answers 404, CORS-blocked, not JSON or over the 1 MB cap, or a spec that
+  fails to apply — each one opens the "AI / API setup (JSON)" panel with the
+  reason in a red notice, and logs one `[imagePrinter]` error.
+  `loadPageSpecFromSearch` in `src/specBootstrap.ts` makes the decision and the
+  load, `loadRemoteSpec` in `src/remoteSpec.ts` owns the deadline and the cap,
+  and tests cover nothing, inline, remote, 404, not-JSON, broken-value, an
+  oversize answer and a host that never answers. An apply that throws — a bug in
+  the app, not a bad spec — is turned into the same notice by
+  `applyBootstrappedSpec`, so a failed link is never silent.
+- A saved template is data, and nothing validates it. A template with no
+  `layoutMode`, or one that names an unknown layout, keeps the layout on screen
+  and returns a warning; a template with a missing or non-numeric
+  `canvasMargins` side uses the default `0` for that side and returns a warning.
+  So a damaged template cannot write `undefined` into the page, which used to
+  make every later `apply`, `get()` and `toUrl()` throw.
 - A link that applies but warns also opens that panel. The common case is the
   example spec above: `https://example.com/*.jpg` refuses a browser fetch, so
   the picture keeps its URL and the page will not print correctly. The notice

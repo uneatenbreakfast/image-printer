@@ -4,6 +4,8 @@ import {
   applyResultMessage,
   applyResultView,
   buildSpecUrl,
+  DEFAULT_MARGINS,
+  LAYOUT_SLOTS,
   MAX_SPEC_URL_LENGTH,
   decodeSpecParam,
   isSuperseded,
@@ -12,7 +14,9 @@ import {
 } from "../src/pageSpec";
 import {
   applyInSequence,
+  applyToCommittedPage,
   createApplySequence,
+  createCommittedPage,
   marginsAfterCommit,
   resolvePageSpec,
   statesAfterCommit,
@@ -783,5 +787,113 @@ describe("applyInSequence", () => {
       "Not applied. A newer apply call replaced this one.",
     );
     expect(applyResultMessage(newer)).toBe("Applied to 4 card(s).");
+  });
+});
+
+describe("resolvePageSpec hardens a saved template", () => {
+  // Templates come from localStorage and Drive and are never validated, so a
+  // file without a layout or without margins is a real input. Both used to be
+  // copied straight into the committed page: `layoutMode: undefined` reached
+  // the store, and every later apply threw in `LAYOUT_SLOTS[layout].includes`
+  // while `get()` / `toUrl()` threw "is not iterable".
+  const instax = templates.find((candidate) => candidate.name === "instax-3")!;
+
+  function brokenTemplate(over: Record<string, unknown>): ComprehensiveTemplate {
+    return { ...instax, ...over } as ComprehensiveTemplate;
+  }
+
+  it("keeps the layout on screen when a template has no layoutMode", async () => {
+    const broken = brokenTemplate({ layoutMode: undefined });
+    const images = ["https://x.test/a.jpg"];
+
+    const { result, commit } = await apply({ template: "instax-3", images }, {
+      templates: [broken],
+      layoutMode: "2x3",
+    });
+
+    // No `undefined` may reach the store or the result.
+    expect(commit.layoutMode).toBe("2x3");
+    expect(result.applied.layoutMode).toBe("2x3");
+    expect(Object.keys(LAYOUT_SLOTS)).toContain(result.applied.layoutMode);
+    expect(LAYOUT_SLOTS[commit.layoutMode]).toEqual(["top-left", "top-right"]);
+    expect(result.warnings.join(" ")).toContain("layoutMode is missing");
+    expect(result.warnings.join(" ")).toContain("2x3");
+    expect(result.errors).toEqual([]);
+  });
+
+  it("keeps the layout on screen when a template names an unknown layout", async () => {
+    const broken = brokenTemplate({ layoutMode: "banana" });
+
+    const { result, commit } = await apply({ template: "instax-3" }, {
+      templates: [broken],
+      layoutMode: "current",
+    });
+
+    expect(commit.layoutMode).toBe("current");
+    expect(LAYOUT_SLOTS[commit.layoutMode]).toEqual(["top-left"]);
+    expect(result.warnings.join(" ")).toContain('"banana" is not a known layout');
+  });
+
+  it("applies a spec after a broken template without throwing", async () => {
+    // The reported failure: apply({template:"broken"}) wrote an undefined
+    // layout, then the next apply threw while mapping the pictures.
+    const broken = brokenTemplate({ layoutMode: undefined });
+    const store = createCommittedPage({
+      layoutMode: "2x3",
+      canvasMargins: { ...DEFAULT_MARGINS },
+      editorStates: baseStates,
+    });
+
+    const first = await applyToCommittedPage(
+      store,
+      createApplySequence(),
+      { template: "instax-3" },
+      { templates: [broken], initialEditorState: baseState },
+    );
+    expect(first.ok).toBe(true);
+
+    const second = await applyToCommittedPage(
+      store,
+      createApplySequence(),
+      { images: ["https://x.test/a.jpg", "https://x.test/b.jpg"] },
+      { templates: [broken], initialEditorState: baseState },
+    );
+
+    expect(second.errors).toEqual([]);
+    expect(second.applied.layoutMode).toBe("2x3");
+    expect(second.applied.cards).toEqual(["top-left", "top-right"]);
+    expect(store.read().editorStates["top-right"].imageDataUrl).toBe(
+      "https://x.test/b.jpg",
+    );
+  });
+
+  it("uses the default margins when a template has no canvasMargins", async () => {
+    const broken = brokenTemplate({ canvasMargins: undefined });
+
+    const { result, commit } = await apply({ template: "instax-3" }, {
+      templates: [broken],
+    });
+
+    expect(commit.baseMargins).toEqual(DEFAULT_MARGINS);
+    // No `undefined * multiplier` = NaN in the print path.
+    for (const side of ["top", "bottom", "left", "right"] as const) {
+      expect(Number.isFinite(commit.baseMargins![side])).toBe(true);
+    }
+    expect(result.warnings.join(" ")).toContain("canvasMargins");
+  });
+
+  it("keeps the margins it can read and defaults only the bad sides", async () => {
+    const broken = brokenTemplate({
+      canvasMargins: { top: 8, bottom: "6", left: Number.NaN } as never,
+    });
+
+    const { result, commit } = await apply({ template: "instax-3" }, {
+      templates: [broken],
+    });
+
+    expect(commit.baseMargins).toEqual({ top: 8, bottom: 0, left: 0, right: 0 });
+    const warning = result.warnings.find((line) => line.includes("canvasMargins"));
+    expect(warning).toContain("bottom, left, right");
+    expect(warning).toContain("default 0");
   });
 });

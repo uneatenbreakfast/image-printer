@@ -23,6 +23,7 @@ import type {
 import { ALL_SLOTS, INITIAL_EDITOR_STATE } from "./types";
 import {
   DEFAULT_MARGINS,
+  LAYOUT_MODES,
   LAYOUT_SLOTS,
   SUPERSEDED_WARNING,
   mergeEditorState,
@@ -77,6 +78,54 @@ export interface ResolvePageSpecResult {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A layout the app can render, or `undefined` when the value is not one.
+ *
+ * The layout decides which cards exist (`LAYOUT_SLOTS`), so a value outside the
+ * list must never reach the store. A template from localStorage or Drive is
+ * never validated, and an `undefined` layout used to be written straight into
+ * the committed page: every later apply then threw in
+ * `LAYOUT_SLOTS[layout].includes`, and `get()` / `toUrl()` threw
+ * `is not iterable` for the rest of the session.
+ */
+function knownLayout(value: unknown): LayoutMode | undefined {
+  return typeof value === "string" && (LAYOUT_MODES as string[]).includes(value)
+    ? (value as LayoutMode)
+    : undefined;
+}
+
+/**
+ * Template margins, with every side checked.
+ *
+ * `{ ...template.canvasMargins }` turned a template saved without margins into
+ * `{}`, so the print path computed `undefined * multiplier` = `NaN` and printed
+ * a blank sheet with no error. Each side must be a finite number; a bad side
+ * falls back to its default and the caller warns.
+ */
+function marginsFromTemplate(
+  template: ComprehensiveTemplate,
+  warnings: string[],
+): CanvasMargins {
+  const saved = template.canvasMargins as Partial<CanvasMargins> | undefined;
+  const margins: CanvasMargins = { ...DEFAULT_MARGINS };
+  const bad: string[] = [];
+  for (const side of ["top", "bottom", "left", "right"] as const) {
+    const value = isRecord(saved) ? saved[side] : undefined;
+    if (typeof value === "number" && Number.isFinite(value)) margins[side] = value;
+    else bad.push(side);
+  }
+  if (bad.length > 0) {
+    warnings.push(
+      `template "${template.name}": canvasMargins ${bad.join(", ")} ${
+        bad.length === 1 ? "is not a number" : "are not numbers"
+      }, so ${bad.length === 1 ? "that side uses" : "those sides use"} the default ${
+        DEFAULT_MARGINS[bad[0] as keyof CanvasMargins]
+      }`,
+    );
+  }
+  return margins;
 }
 
 function nothingToWrite(layoutMode: LayoutMode): PageSpecCommit {
@@ -222,7 +271,15 @@ export async function resolvePageSpec(
   }
 
   let base: PageSpecBase = "current";
-  let baseLayout: LayoutMode = input.layoutMode;
+  // The layout has three doors: the screen, a saved template and the spec. The
+  // first two are not validated where they are stored, so each one is checked
+  // here before it can reach the committed page.
+  let baseLayout: LayoutMode = knownLayout(input.layoutMode) ?? "current";
+  if (baseLayout !== input.layoutMode) {
+    warnings.push(
+      `layout on screen "${String(input.layoutMode)}": not a known layout, so "current" is used`,
+    );
+  }
   let baseStates: EditorStates | undefined;
   let baseMargins: CanvasMargins | undefined;
   let usedTemplate: string | null = null;
@@ -246,8 +303,21 @@ export async function resolvePageSpec(
     } else {
       usedTemplate = template.name;
       base = "template";
-      baseLayout = template.layoutMode;
-      baseMargins = { ...template.canvasMargins };
+      // A saved template is never validated, so a layout it does not name must
+      // not be copied into the page. Fall back to the layout on screen.
+      const templateLayout = knownLayout(template.layoutMode);
+      if (templateLayout) {
+        baseLayout = templateLayout;
+      } else {
+        const named =
+          typeof template.layoutMode === "string" && template.layoutMode
+            ? `"${template.layoutMode}" is not a known layout`
+            : "is missing";
+        warnings.push(
+          `template "${template.name}": layoutMode ${named}, so the layout on screen ("${baseLayout}") is kept`,
+        );
+      }
+      baseMargins = marginsFromTemplate(template, warnings);
       // Comprehensive templates never store images; they come from the spec.
       baseStates = statesFromTemplate(template);
     }

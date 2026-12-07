@@ -68,6 +68,29 @@ export function linkApplyNotice(
   return `${head} ${details.join(" ")}`.trim();
 }
 
+/**
+ * Apply the spec a link named, and return the words to show, or `null`.
+ *
+ * `applyPageSpec` reports a bad spec as a result, but it can still throw — a
+ * resolver bug, a stored template the code does not expect. Before this, the
+ * load effect called `apply(...).then(...)` with no rejection handler, so that
+ * throw left the opener with an unchanged page and no message at all. A throw
+ * is a failed link like any other, so it becomes a notice.
+ */
+export async function applyBootstrappedSpec(
+  bootstrap: SpecBootstrap,
+  apply: (spec: unknown) => Promise<ApplyResult>,
+): Promise<string | null> {
+  if (bootstrap.kind !== "ready") return null;
+  try {
+    return linkApplyNotice(bootstrap.from, await apply(bootstrap.spec));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const subject = bootstrap.from === "remote" ? "The spec file" : "The link's spec";
+    return `${subject} was not applied: ${reason}. The page was not changed.`;
+  }
+}
+
 /** Read `search`, decode an inline spec or load a hosted one, bounded. */
 export async function loadPageSpecFromSearch(
   search: string,

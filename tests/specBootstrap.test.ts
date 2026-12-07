@@ -1,8 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { linkApplyNotice, loadPageSpecFromSearch } from "../src/specBootstrap";
+import {
+  applyBootstrappedSpec,
+  linkApplyNotice,
+  loadPageSpecFromSearch,
+} from "../src/specBootstrap";
 import { encodeSpecParam, type ApplyResult } from "../src/pageSpec";
 import { supersededResult } from "../src/pageSpecApply";
-import { REMOTE_SPEC_TIMEOUT_MS } from "../src/remoteSpec";
+import { MAX_SPEC_BYTES, REMOTE_SPEC_TIMEOUT_MS } from "../src/remoteSpec";
 
 /** A response that answers with one JSON body. */
 function jsonResponse(body: unknown, status = 200): Response {
@@ -245,5 +249,148 @@ describe("linkApplyNotice", () => {
 
     expect(notice).toBe("The link's spec changed nothing. Nothing to apply.");
     expect(notice).not.toContain("was applied");
+  });
+});
+
+describe("applyBootstrappedSpec", () => {
+  const okResult: ApplyResult = {
+    ok: true,
+    nothingToApply: false,
+    errors: [],
+    warnings: [],
+    applied: {
+      layoutMode: "2x3",
+      cards: ["top-left"],
+      template: null,
+      images: 0,
+      texts: 0,
+      qrCodes: 0,
+    },
+  };
+
+  it("says nothing for a link that applied cleanly", async () => {
+    const apply = vi.fn(async () => okResult);
+    const notice = await applyBootstrappedSpec(
+      { kind: "ready", spec: { layoutMode: "2x3" }, from: "inline" },
+      apply,
+    );
+    expect(notice).toBeNull();
+    expect(apply).toHaveBeenCalledWith({ layoutMode: "2x3" });
+  });
+
+  it("turns a rejection into a notice, so the opener always sees the failure", async () => {
+    // The reported bug: `apply(...).then(...)` had no rejection handler, so a
+    // throw inside apply left the page unchanged with no message at all.
+    const apply = vi.fn(async () => {
+      throw new Error(
+        "Cannot read properties of undefined (reading 'includes')",
+      );
+    });
+
+    const notice = await applyBootstrappedSpec(
+      { kind: "ready", spec: { template: "broken" }, from: "inline" },
+      apply,
+    );
+
+    expect(notice).toContain("The link's spec was not applied:");
+    expect(notice).toContain("Cannot read properties of undefined");
+    expect(notice).toContain("The page was not changed.");
+  });
+
+  it("names the spec file for a hosted link that throws", async () => {
+    const notice = await applyBootstrappedSpec(
+      { kind: "ready", spec: {}, from: "remote" },
+      async () => {
+        throw new Error("boom");
+      },
+    );
+    expect(notice).toContain("The spec file was not applied: boom.");
+  });
+
+  it("does nothing when the address asked for nothing", async () => {
+    const apply = vi.fn(async () => okResult);
+    expect(await applyBootstrappedSpec({ kind: "none" }, apply)).toBeNull();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for a link that failed before an apply could start", async () => {
+    const apply = vi.fn(async () => okResult);
+    const notice = await applyBootstrappedSpec(
+      { kind: "failed", message: "The link was not used: bad value." },
+      apply,
+    );
+    expect(notice).toBeNull();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("reports a replaced apply instead of calling it applied", async () => {
+    const notice = await applyBootstrappedSpec(
+      { kind: "ready", spec: {}, from: "inline" },
+      async () => supersededResult(okResult),
+    );
+    expect(notice).toBe(
+      "The link's spec was not applied: a newer apply call replaced it.",
+    );
+  });
+});
+
+describe("loadRemoteSpec size cap", () => {
+  /** A response that declares a length over the cap and holds no body. */
+  function declaredOversize(bytes: number): Response {
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-length": String(bytes) }),
+      body: null,
+      text: async () => "{}",
+      json: async () => ({}),
+    } as unknown as Response;
+  }
+
+  it("refuses an answer that declares itself too big, before reading it", async () => {
+    const fetchImpl = vi.fn(async () =>
+      declaredOversize(MAX_SPEC_BYTES + 1),
+    ) as unknown as typeof fetch;
+
+    const result = await loadPageSpecFromSearch(REMOTE, { fetchImpl });
+
+    expect(result.kind).toBe("failed");
+    if (result.kind !== "failed") return;
+    expect(result.message).toContain("The spec file did not load");
+    expect(result.message).toContain(`${MAX_SPEC_BYTES} byte limit`);
+    expect(result.message).toContain("The page was not changed.");
+  });
+
+  it("stops reading a body that passes the cap with no declared length", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("x".repeat(5000)),
+    ) as unknown as typeof fetch;
+
+    const result = await loadPageSpecFromSearch(REMOTE, {
+      fetchImpl,
+      maxBytes: 256,
+    });
+
+    expect(result.kind).toBe("failed");
+    if (result.kind !== "failed") return;
+    expect(result.message).toContain("byte limit");
+  });
+
+  it("still loads a spec that fits the cap", async () => {
+    const spec = { layoutMode: "2x3" };
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(spec),
+    ) as unknown as typeof fetch;
+
+    const result = await loadPageSpecFromSearch(REMOTE, {
+      fetchImpl,
+      maxBytes: 4096,
+    });
+
+    expect(result).toEqual({ kind: "ready", spec, from: "remote" });
+  });
+
+  it("keeps the cap well above a spec with four data: pictures", () => {
+    expect(MAX_SPEC_BYTES).toBeGreaterThanOrEqual(512 * 1024);
   });
 });

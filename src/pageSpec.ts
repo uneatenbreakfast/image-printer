@@ -860,5 +860,9 @@ qrCodes replace that card's list.
 A spec that names no change ({}, empty images[]) writes nothing: the result is
 ok with nothingToApply: true and the panel says "Nothing to apply."
 A link holds the whole spec: links over ${MAX_SPEC_URL_LENGTH} characters are refused, because
-data: images make multi-MB links. Host the JSON and use ?specUrl=https://… instead.
+data: images make multi-MB links. Host the JSON and use ?specUrl=https://… instead
+(a hosted spec is capped at 1 MB and 20 s, and a link that fails says why).
+A saved template is never validated: one with no layoutMode keeps the layout on
+screen, and one with a missing margin side gets the default 0, each with a
+warning, so a damaged template cannot break the page.
 Full guide: docs/PAGE_API.md`;

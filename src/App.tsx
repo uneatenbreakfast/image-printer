@@ -33,7 +33,7 @@ import {
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
 import { inlineImageAsDataUrl } from "./inlineImage";
-import { linkApplyNotice, loadPageSpecFromSearch } from "./specBootstrap";
+import { applyBootstrappedSpec, loadPageSpecFromSearch } from "./specBootstrap";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -1057,26 +1057,34 @@ setActiveState(prev => ({
   // `specSourceFor`, which is unit-tested; the remote load and its deadline come
   // from `loadRemoteSpec`. This effect only acts on the answer, and every
   // failure it can see goes to `specNotice`, so the panel can show it.
+  //
+  // Nothing here may reject. A spec that applies badly comes back as a notice,
+  // and a spec that throws is turned into a notice by `applyBootstrappedSpec`;
+  // the final `catch` covers the load itself, so a broken link is always visible.
   const urlSpecLoaded = useRef(false);
   useEffect(() => {
     if (urlSpecLoaded.current) return;
     urlSpecLoaded.current = true;
-    void loadPageSpecFromSearch(window.location.search).then((bootstrap) => {
-      if (bootstrap.kind === "none") return;
-      if (bootstrap.kind === "failed") {
-        console.error(`[imagePrinter] ${bootstrap.message}`);
-        setSpecNotice(bootstrap.message);
-        return;
-      }
-      void applyPageSpec(bootstrap.spec).then((result) => {
+    void loadPageSpecFromSearch(window.location.search)
+      .then(async (bootstrap) => {
+        if (bootstrap.kind === "failed") {
+          console.error(`[imagePrinter] ${bootstrap.message}`);
+          setSpecNotice(bootstrap.message);
+          return;
+        }
         // A warning matters too: a picture that could not be inlined leaves a
         // page that will not print correctly, so the opener must see it.
-        const notice = linkApplyNotice(bootstrap.from, result);
+        const notice = await applyBootstrappedSpec(bootstrap, applyPageSpec);
         if (!notice) return;
         console.error(`[imagePrinter] ${notice}`);
         setSpecNotice(notice);
+      })
+      .catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        const message = `The link's spec was not applied: ${reason}. The page was not changed.`;
+        console.error(`[imagePrinter] ${message}`);
+        setSpecNotice(message);
       });
-    });
   }, [applyPageSpec]);
 
   const handlePrint = useReactToPrint({
