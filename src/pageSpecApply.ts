@@ -95,35 +95,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * `LAYOUT_SLOTS[layout].includes`, and `get()` / `toUrl()` threw
  * `is not iterable` for the rest of the session.
  */
-function knownLayout(value: unknown): LayoutMode | undefined {
+export function knownLayout(value: unknown): LayoutMode | undefined {
   return typeof value === "string" && (LAYOUT_MODES as string[]).includes(value)
     ? (value as LayoutMode)
     : undefined;
 }
 
 /**
- * Template margins, with every side checked.
+ * Margins read from a saved page, with every side checked.
  *
- * `{ ...template.canvasMargins }` turned a template saved without margins into
- * `{}`, so the print path computed `undefined * multiplier` = `NaN` and printed
- * a blank sheet with no error. Each side must be a finite number; a bad side
- * falls back to its default and the caller warns.
+ * `{ ...saved.canvasMargins }` turned a value saved without margins into `{}`,
+ * so the print path computed `undefined * multiplier` = `NaN` and printed a
+ * blank sheet with no error. Each side must be a finite number; a bad side falls
+ * back to its default and the caller warns. `label` names the source in the
+ * warning, for example `template "instax-3"` or `the saved page`.
  */
-function marginsFromTemplate(
-  template: ComprehensiveTemplate,
+export function marginsFromValue(
+  value: unknown,
+  label: string,
   warnings: string[],
 ): CanvasMargins {
-  const saved = template.canvasMargins as Partial<CanvasMargins> | undefined;
+  const saved = value as Partial<CanvasMargins> | undefined;
   const margins: CanvasMargins = { ...DEFAULT_MARGINS };
   const bad: string[] = [];
   for (const side of ["top", "bottom", "left", "right"] as const) {
-    const value = isRecord(saved) ? saved[side] : undefined;
-    if (typeof value === "number" && Number.isFinite(value)) margins[side] = value;
+    const side_ = isRecord(saved) ? saved[side] : undefined;
+    if (typeof side_ === "number" && Number.isFinite(side_)) margins[side] = side_;
     else bad.push(side);
   }
   if (bad.length > 0) {
     warnings.push(
-      `template "${template.name}": canvasMargins ${bad.join(", ")} ${
+      `${label}: canvasMargins ${bad.join(", ")} ${
         bad.length === 1 ? "is not a number" : "are not numbers"
       }, so ${bad.length === 1 ? "that side uses" : "those sides use"} the default ${
         DEFAULT_MARGINS[bad[0] as keyof CanvasMargins]
@@ -131,6 +133,88 @@ function marginsFromTemplate(
     );
   }
   return margins;
+}
+
+/** The margins a stored template carries, through the same check. */
+export function marginsFromTemplate(
+  template: ComprehensiveTemplate,
+  warnings: string[],
+): CanvasMargins {
+  return marginsFromValue(
+    template.canvasMargins,
+    `template "${template.name}"`,
+    warnings,
+  );
+}
+
+export interface SavedPageSettings {
+  layoutMode: LayoutMode;
+  /** Absent when the saved value carries no margins, so the page keeps its own. */
+  canvasMargins?: CanvasMargins;
+  warnings: string[];
+}
+
+/**
+ * The layout and margins a saved template gives the page.
+ *
+ * This is the rule the app uses when a person clicks a template thumbnail, and
+ * the spec path uses it when a spec names a template. A stored template is never
+ * validated on the way in, so a layout the app cannot render keeps the layout on
+ * screen, and a missing or bad margin side takes its default. `undefined` in
+ * either value used to reach the page: `LAYOUT_SLOTS[undefined].includes` and
+ * `is not iterable` threw in `get()` / `toUrl()`, and `undefined * multiplier` =
+ * `NaN` printed a blank sheet.
+ */
+export function templatePageSettings(
+  template: ComprehensiveTemplate,
+  current: LayoutMode,
+): SavedPageSettings {
+  const warnings: string[] = [];
+  const layout = knownLayout(template.layoutMode);
+  if (!layout) {
+    const named =
+      typeof template.layoutMode === "string" && template.layoutMode
+        ? `"${template.layoutMode}" is not a known layout`
+        : "is missing";
+    warnings.push(
+      `template "${template.name}": layoutMode ${named}, so the layout on screen ("${current}") is kept`,
+    );
+  }
+  return {
+    layoutMode: layout ?? current,
+    canvasMargins: marginsFromTemplate(template, warnings),
+    warnings,
+  };
+}
+
+/**
+ * The layout and margins a page saved to Drive gives the page.
+ *
+ * A Drive file can be old or damaged. An unknown layout keeps the layout on
+ * screen, a bad margin side takes its default, and a file with no margins leaves
+ * the page's own margins alone.
+ */
+export function savedPageSettings(
+  saved: { layoutMode?: unknown; canvasMargins?: unknown },
+  current: LayoutMode,
+): SavedPageSettings {
+  const warnings: string[] = [];
+  const layout = knownLayout(saved.layoutMode);
+  if (!layout && saved.layoutMode !== undefined) {
+    warnings.push(
+      `the saved page: layoutMode "${String(
+        saved.layoutMode,
+      )}" is not a known layout, so the layout on screen ("${current}") is kept`,
+    );
+  }
+  return {
+    layoutMode: layout ?? current,
+    canvasMargins:
+      saved.canvasMargins === undefined
+        ? undefined
+        : marginsFromValue(saved.canvasMargins, "the saved page", warnings),
+    warnings,
+  };
 }
 
 function nothingToWrite(): PageSpecCommit {

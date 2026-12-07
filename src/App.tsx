@@ -28,7 +28,9 @@ import {
   applyToCommittedPage,
   createApplySequence,
   createCommittedPage,
+  savedPageSettings,
   statesFromTemplate,
+  templatePageSettings,
   type CommittedPageStore,
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
@@ -747,22 +749,35 @@ setActiveState(prev => ({
   }, [layoutMode, canvasMargins, editorStates, setUserComprehensiveTemplates, generateThumbnail]);
 
   const loadComprehensiveTemplate = useCallback((template: ComprehensiveTemplate) => {
-    setLayoutMode(template.layoutMode);
-    setCanvasMargins(template.canvasMargins);
+    // A stored template is never validated: an older build, a hand-edited
+    // localStorage entry or a Drive copy can hold an unknown layout and no
+    // margins. `templatePageSettings` is the same check the spec API uses, so no
+    // `undefined` layout and no `undefined * multiplier` = NaN can reach the page
+    // or the print path.
+    const settings = templatePageSettings(template, layoutMode);
+
+    setLayoutMode(settings.layoutMode);
+    setCanvasMargins(settings.canvasMargins ?? canvasMargins);
 
     // One rule for both paths: pageSpecApply.statesFromTemplate drops the
     // pictures, which a template never stores, so this and the spec API cannot
     // drift apart.
     setEditorStates(statesFromTemplate(template));
-    
+
     // Also update active editor if needed based on layout
-    if (template.layoutMode !== "current") {
+    if (settings.layoutMode !== "current") {
       setActiveEditor("top-left");
     }
-    
+
+    for (const warning of settings.warnings) {
+      console.warn(`[imagePrinter] ${warning}`);
+    }
+
     // Notify user that images need to be re-uploaded
-    alert(`Template "${template.name}" loaded. Please re-upload images as they are not saved in templates.`);
-  }, [setLayoutMode, setCanvasMargins, setEditorStates, setActiveEditor]);
+    const more =
+      settings.warnings.length > 0 ? `\n\n${settings.warnings.join("\n")}` : "";
+    alert(`Template "${template.name}" loaded. Please re-upload images as they are not saved in templates.${more}`);
+  }, [layoutMode, canvasMargins, setLayoutMode, setCanvasMargins, setEditorStates, setActiveEditor]);
 
   const deleteComprehensiveTemplate = useCallback((name: string) => {
     const isDefault = defaultComprehensiveTemplates.some((t) => t.name === name);
@@ -945,9 +960,17 @@ setActiveState(prev => ({
 
       const data = result.data;
 
-      // Restore layout mode and margins
-      if (data.layoutMode) setLayoutMode(data.layoutMode);
-      if (data.canvasMargins) setCanvasMargins(data.canvasMargins);
+      // Restore layout mode and margins. A Drive file can be old or damaged, so
+      // `savedPageSettings` is the same check the spec API uses: an unknown
+      // layout keeps the layout on screen and a bad margin side takes its
+      // default, instead of writing `undefined` into the page or `NaN` into the
+      // print path.
+      const settings = savedPageSettings(data, layoutMode);
+      setLayoutMode(settings.layoutMode);
+      if (settings.canvasMargins) setCanvasMargins(settings.canvasMargins);
+      for (const warning of settings.warnings) {
+        console.warn(`[imagePrinter] ${warning}`);
+      }
 
       // Restore editor states (images included)
       if (data.editorStates) {
@@ -960,7 +983,7 @@ setActiveState(prev => ({
       setDriveStatus("error");
       throw err;
     }
-  }, []);
+  }, [layoutMode]);
 
   // ---- Page spec API: set template + settings + images + text in one call ----
   // One controller per apply. A newer apply aborts the downloads the older one

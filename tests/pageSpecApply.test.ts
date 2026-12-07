@@ -9,6 +9,7 @@ import {
   MAX_SPEC_URL_LENGTH,
   decodeSpecParam,
   isSuperseded,
+  stateToPageSpec,
   wasWritten,
   type ApplyResult,
 } from "../src/pageSpec";
@@ -17,12 +18,15 @@ import {
   applyToCommittedPage,
   createApplySequence,
   createCommittedPage,
+  knownLayout,
   marginsAfterCommit,
   resolvePageSpec,
+  savedPageSettings,
   statesAfterCommit,
   statesFromTemplate,
   SUPERSEDED_WARNING,
   supersededResult,
+  templatePageSettings,
   type PageSpecCommit,
 } from "../src/pageSpecApply";
 import type {
@@ -923,5 +927,126 @@ describe("resolvePageSpec hardens a saved template", () => {
     const warning = result.warnings.find((line) => line.includes("canvasMargins"));
     expect(warning).toContain("bottom, left, right");
     expect(warning).toContain("default 0");
+  });
+});
+
+/**
+ * The app has two more doors for a saved layout and saved margins: the template
+ * thumbnail a person clicks (`loadComprehensiveTemplate`) and a Drive file
+ * (`handleLoadFromDrive`). Both call `knownLayout` / `marginsFromTemplate` /
+ * `marginsFromValue`, the same checks the spec path uses. This describe runs
+ * that wiring as a module, because a stored template or Drive file is never
+ * validated on the way in: a layout the app cannot render used to reach the
+ * committed page and made `get()`, `toUrl()` and the panel's "Load current page"
+ * throw "is not iterable", and an empty margins object printed a blank sheet
+ * because `undefined * multiplier` is `NaN`.
+ */
+describe("a saved template or Drive file loaded by the app", () => {
+  const instax = templates.find((candidate) => candidate.name === "instax-3")!;
+
+  function stored(over: Record<string, unknown>): ComprehensiveTemplate {
+    return { ...instax, ...over } as ComprehensiveTemplate;
+  }
+
+  /** What `loadComprehensiveTemplate` writes, in the same order. */
+  function loadTemplate(template: ComprehensiveTemplate, current: LayoutMode) {
+    const settings = templatePageSettings(template, current);
+    const store = createCommittedPage({
+      layoutMode: settings.layoutMode,
+      canvasMargins: settings.canvasMargins ?? DEFAULT_MARGINS,
+      editorStates: statesFromTemplate(template),
+    });
+    return { store, warnings: settings.warnings, settings };
+  }
+
+  const damaged: Array<[string, Record<string, unknown>]> = [
+    ["an unknown layoutMode and empty margins", { layoutMode: "4card", canvasMargins: {} }],
+    ["no layoutMode and no canvasMargins", { layoutMode: undefined, canvasMargins: undefined }],
+  ];
+
+  it.each(damaged)(
+    "leaves a valid committed page with %s",
+    async (_label, over) => {
+      const { store, warnings } = loadTemplate(stored(over), "2x3");
+      const page = store.read();
+
+      // The layout on screen is kept, so every later read has real slots.
+      expect(page.layoutMode).toBe("2x3");
+      expect(LAYOUT_SLOTS[page.layoutMode]).toEqual(["top-left", "top-right"]);
+      expect(warnings.join(" ")).toContain("instax-3");
+
+      // The print path multiplies each side, so no side may be undefined or NaN.
+      expect(Object.keys(page.canvasMargins).sort()).toEqual([
+        "bottom",
+        "left",
+        "right",
+        "top",
+      ]);
+      for (const side of ["top", "bottom", "left", "right"] as const) {
+        expect(Number.isFinite(page.canvasMargins[side])).toBe(true);
+        expect(Number.isFinite(page.canvasMargins[side] * 3)).toBe(true);
+      }
+
+      // `get()` on the committed page, the call that used to throw.
+      const snapshot = stateToPageSpec(page);
+      expect(snapshot.layoutMode).toBe("2x3");
+      expect(Object.keys(snapshot.editors)).toEqual(["top-left", "top-right"]);
+
+      // `toUrl()`, the other call that used to throw.
+      const url = buildSpecUrl("https://example.test/index.html", snapshot);
+      expect(url.error).toBeUndefined();
+      expect(url.url).toContain("?page=");
+
+      // The page keeps working: a later apply still maps pictures onto the slots.
+      const second = await applyToCommittedPage(
+        store,
+        createApplySequence(),
+        { images: ["https://x.test/a.jpg", "https://x.test/b.jpg"] },
+        { templates, initialEditorState: baseState },
+      );
+      expect(second.errors).toEqual([]);
+      expect(second.applied.cards).toEqual(["top-left", "top-right"]);
+      expect(store.read().editorStates["top-right"].imageDataUrl).toBe(
+        "https://x.test/b.jpg",
+      );
+    },
+  );
+
+  it("keeps a sound stored template exactly as saved", async () => {
+    const { store, warnings } = loadTemplate(instax, "current");
+
+    expect(warnings).toEqual([]);
+    expect(store.read().layoutMode).toBe(instax.layoutMode);
+    expect(store.read().canvasMargins).toEqual(instax.canvasMargins);
+  });
+
+  it("reads a Drive file's layout and margins through the same check", () => {
+    // A Drive file saved by an older build: unknown layout, a quoted margin.
+    const damaged = savedPageSettings(
+      { layoutMode: "4card", canvasMargins: { top: 8, bottom: "6" } },
+      "current",
+    );
+    expect(damaged.layoutMode).toBe("current");
+    expect(damaged.canvasMargins).toEqual({ top: 8, bottom: 0, left: 0, right: 0 });
+    expect(damaged.warnings.join(" ")).toContain("the saved page");
+    expect(damaged.warnings.join(" ")).toContain('"4card" is not a known layout');
+
+    // A file with no margins leaves the page's own margins alone.
+    expect(savedPageSettings({ layoutMode: "2x3" }, "current").canvasMargins).toBeUndefined();
+
+    // A sound file is adopted whole, with no warning.
+    const clean = savedPageSettings(
+      { layoutMode: "4cards-portrait", canvasMargins: { top: 1, bottom: 2, left: 3, right: 4 } },
+      "current",
+    );
+    expect(clean).toEqual({
+      layoutMode: "4cards-portrait",
+      canvasMargins: { top: 1, bottom: 2, left: 3, right: 4 },
+      warnings: [],
+    });
+
+    // The raw checks the app used to call are still sound on their own.
+    expect(knownLayout("4card")).toBeUndefined();
+    expect(knownLayout("4cards-portrait")).toBe("4cards-portrait");
   });
 });
