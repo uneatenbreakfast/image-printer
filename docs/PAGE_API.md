@@ -242,11 +242,15 @@ supersede warning once, in that sentence.
   still stored, and a warning is returned. `get()` never writes such a card, so
   a snapshot applied back produces that warning only for a spec you wrote.
 - A picture download gives up after 20 s (`INLINE_IMAGE_TIMEOUT_MS`) and a
-  picture larger than 15 MB (`MAX_INLINE_IMAGE_BYTES`) is not read. Both keep the
+  picture larger than 15 MB (`MAX_INLINE_IMAGE_BYTES`) is not read. The cap is
+  enforced while the body arrives: a declared `content-length` over the cap is
+  refused before a byte is read, and a chunked answer with no declared length is
+  cancelled at the cap. So the tab never holds an oversize answer. Both keep the
   plain URL and return a warning, so one slow or huge picture cannot hold the
   call open. The card pictures download at the same time, so four slow pictures
   cost one 20 s deadline, not four: the wait for pictures does not grow with the
-  card count.
+  card count. The hosted `?specUrl=` file is read by the same cap-and-cancel
+  reader (`src/boundedBody.ts`).
 - A newer `apply` aborts the picture downloads of the older one. The older call
   still resolves, with the warning "a newer apply replaced this one".
 - `window.imagePrinter` is one handle for the life of the page, and every call

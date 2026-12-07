@@ -1,0 +1,102 @@
+/**
+ * The three wiring steps `App` runs once, as functions a test can call.
+ *
+ * Each step was a `useEffect` body, so nothing could exercise it: a refactor
+ * that dropped the `window.imagePrinter` install, or that stopped syncing the
+ * committed-page store from React state, would leave every other test green and
+ * only a browser check would notice. The rules live here now, with the App
+ * effect reduced to a call.
+ *
+ * - `installImagePrinter` publishes the handle and returns its cleanup.
+ * - `bootstrapFromSearch` reads the share link, applies it, and reports every
+ *   failure as a notice. It never rejects, so a broken link is always visible.
+ * - `syncCommittedPage` adopts page state that came from a user edit, a
+ *   template load or a Drive load.
+ */
+
+import type { ApplyResult } from "./pageSpec";
+import type { CommittedPage, CommittedPageStore } from "./pageSpecApply";
+import type { RemoteSpecOptions } from "./remoteSpec";
+import {
+  applyBootstrappedSpec,
+  loadPageSpecFromSearch,
+  type SpecBootstrap,
+} from "./specBootstrap";
+
+/**
+ * Publish the handle on `target` (`window`) and return its cleanup.
+ *
+ * `read` is called once, at install time. The caller keeps the handle in a ref
+ * built on the first render, so a caller that cached `window.imagePrinter` keeps
+ * a handle whose methods still read the live page.
+ */
+export function installImagePrinter(
+  target: Record<string, unknown>,
+  read: () => unknown,
+): () => void {
+  const api = read();
+  if (!api) return () => undefined;
+  target.imagePrinter = api;
+  return () => {
+    // Only remove the handle this call installed: a newer install may have
+    // replaced it while this effect was still mounted.
+    if (target.imagePrinter === api) delete target.imagePrinter;
+  };
+}
+
+export interface BootstrapOptions extends RemoteSpecOptions {
+  /** Where the failure is logged. `console.error` by default. */
+  log?: (message: string) => void;
+  /** The link reader. Tests pass a stub; the app uses the real one. */
+  load?: (search: string, options: RemoteSpecOptions) => Promise<SpecBootstrap>;
+}
+
+/**
+ * Read `search`, apply what it names, and put the words on screen.
+ *
+ * Every branch that fails calls `setNotice`. A bad `?page=` value, a 404 on a
+ * `?specUrl=`, an oversize file, an apply that throws and a load that throws all
+ * end in the same place, so the person who opened the link is never left with an
+ * unchanged page and no message. The promise never rejects.
+ */
+export async function bootstrapFromSearch(
+  search: string,
+  apply: (spec: unknown) => Promise<ApplyResult>,
+  setNotice: (message: string) => void,
+  options: BootstrapOptions = {},
+): Promise<void> {
+  const log = options.log ?? ((message: string) => console.error(message));
+  const load = options.load ?? loadPageSpecFromSearch;
+  try {
+    const bootstrap = await load(search, options);
+    if (bootstrap.kind === "none") return;
+    if (bootstrap.kind === "failed") {
+      log(`[imagePrinter] ${bootstrap.message}`);
+      setNotice(bootstrap.message);
+      return;
+    }
+    // A warning matters too: a picture that could not be inlined leaves a page
+    // that will not print correctly, so the opener must see it.
+    const notice = await applyBootstrappedSpec(bootstrap, apply);
+    if (!notice) return;
+    log(`[imagePrinter] ${notice}`);
+    setNotice(notice);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const message = `The link's spec was not applied: ${reason}. The page was not changed.`;
+    log(`[imagePrinter] ${message}`);
+    setNotice(message);
+  }
+}
+
+/**
+ * Adopt page state that came from another path, so the committed-page store
+ * stays the page on screen. A null store is a no-op, so the layout effect can
+ * call this before the ref is filled.
+ */
+export function syncCommittedPage(
+  store: CommittedPageStore | null,
+  page: CommittedPage,
+): void {
+  store?.sync(page);
+}

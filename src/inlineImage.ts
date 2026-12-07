@@ -7,11 +7,14 @@
  *
  * - a timeout aborts the download and keeps the URL, with a warning;
  * - the caller's signal aborts it when a newer apply starts;
- * - an oversize answer is refused instead of read into memory.
+ * - an oversize answer is refused instead of read into memory — the cap is
+ *   enforced chunk by chunk while the body arrives, by `src/boundedBody.ts`.
  *
  * Every failure keeps the plain URL. The page still shows the picture, and the
  * warning says that printing may fail.
  */
+
+import { boundedBodyBlob, readBoundedBody } from "./boundedBody";
 
 /** How long one picture may take before the apply gives up on inlining it. */
 export const INLINE_IMAGE_TIMEOUT_MS = 20_000;
@@ -69,18 +72,20 @@ export async function inlineImageAsDataUrl(
   try {
     const response = await fetch(source, { mode: "cors", signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const declared = Number(response.headers.get("content-length") ?? "");
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      throw new Error(`image is ${declared} bytes, over the ${maxBytes} byte limit`);
+    // The cap is enforced while the body arrives, by the same reader the
+    // hosted spec loader uses. `await response.blob()` read the whole answer
+    // first, so a host that sends no `content-length` could fill the tab
+    // before the `blob.size` check ran.
+    const body = await readBoundedBody(response, maxBytes);
+    if (!body.ok) throw new Error(body.error);
+    const type = (response.headers.get("content-type") ?? "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (!type.startsWith("image/")) {
+      throw new Error(`server sent ${type || "an unknown type"}`);
     }
-    const blob = await response.blob();
-    if (!blob.type.startsWith("image/")) {
-      throw new Error(`server sent ${blob.type || "an unknown type"}`);
-    }
-    if (blob.size > maxBytes) {
-      throw new Error(`image is ${blob.size} bytes, over the ${maxBytes} byte limit`);
-    }
-    return await readAsDataUrl(blob);
+    return await readAsDataUrl(boundedBodyBlob(body, type));
   } catch (error) {
     const reason = timedOut
       ? `no answer within ${Math.round(timeoutMs / 1000)} s`

@@ -33,7 +33,7 @@ import {
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
 import { inlineImageAsDataUrl } from "./inlineImage";
-import { applyBootstrappedSpec, loadPageSpecFromSearch } from "./specBootstrap";
+import { bootstrapFromSearch, installImagePrinter, syncCommittedPage } from "./appWiring";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -139,7 +139,7 @@ function App() {
   // A layout effect, not an effect: it runs before the paint, so an apply that
   // resolves at the same time still merges against the edit the user just made.
   useLayoutEffect(() => {
-    committedPage.current?.sync({ layoutMode, canvasMargins, editorStates });
+    syncCommittedPage(committedPage.current, { layoutMode, canvasMargins, editorStates });
   }, [canvasMargins, editorStates, layoutMode]);
 
   const [userTemplates, setUserTemplates] = useState<Template[]>(() => {
@@ -1043,13 +1043,12 @@ setActiveState(prev => ({
   }
 
   useEffect(() => {
-    const api = apiHandle.current;
-    if (!api) return;
-    (window as unknown as Record<string, unknown>).imagePrinter = api;
-    return () => {
-      const holder = window as unknown as Record<string, unknown>;
-      if (holder.imagePrinter === api) delete holder.imagePrinter;
-    };
+    // Install and uninstall live in `appWiring.ts`, so a unit test can call
+    // them without mounting App.
+    return installImagePrinter(
+      window as unknown as Record<string, unknown>,
+      () => apiHandle.current,
+    );
   }, []);
 
   // Load a page spec from the URL once, so a shared link opens ready to print.
@@ -1065,26 +1064,9 @@ setActiveState(prev => ({
   useEffect(() => {
     if (urlSpecLoaded.current) return;
     urlSpecLoaded.current = true;
-    void loadPageSpecFromSearch(window.location.search)
-      .then(async (bootstrap) => {
-        if (bootstrap.kind === "failed") {
-          console.error(`[imagePrinter] ${bootstrap.message}`);
-          setSpecNotice(bootstrap.message);
-          return;
-        }
-        // A warning matters too: a picture that could not be inlined leaves a
-        // page that will not print correctly, so the opener must see it.
-        const notice = await applyBootstrappedSpec(bootstrap, applyPageSpec);
-        if (!notice) return;
-        console.error(`[imagePrinter] ${notice}`);
-        setSpecNotice(notice);
-      })
-      .catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        const message = `The link's spec was not applied: ${reason}. The page was not changed.`;
-        console.error(`[imagePrinter] ${message}`);
-        setSpecNotice(message);
-      });
+    // The whole step is `bootstrapFromSearch`, which never rejects and reports
+    // every failure through `setSpecNotice`.
+    void bootstrapFromSearch(window.location.search, applyPageSpec, setSpecNotice);
   }, [applyPageSpec]);
 
   const handlePrint = useReactToPrint({

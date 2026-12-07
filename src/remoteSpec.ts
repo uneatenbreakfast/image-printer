@@ -12,6 +12,7 @@
  * opened the link learns that the link failed instead of seeing an empty page.
  */
 
+import { boundedBodyText, readBoundedBody } from "./boundedBody";
 import { INLINE_IMAGE_TIMEOUT_MS } from "./inlineImage";
 
 /** How long the spec file may take before the load gives up. One number. */
@@ -41,61 +42,6 @@ export type RemoteSpecLoad =
   | { ok: true; spec: unknown }
   | { ok: false; error: string };
 
-type BodyRead = { ok: true; text: string } | { ok: false; error: string };
-
-/**
- * Read the body as text, and stop at `maxBytes`.
- *
- * A declared `content-length` over the cap is refused before a byte is read.
- * Without one — or when the host lies — the stream is read in chunks and
- * cancelled the moment the total passes the cap, so the tab never holds the
- * whole answer.
- */
-async function readBoundedText(
-  response: Response,
-  maxBytes: number,
-): Promise<BodyRead> {
-  const tooBig = `the answer is over the ${maxBytes} byte limit`;
-  const declared = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    return {
-      ok: false,
-      error: `the answer is ${declared} bytes, over the ${maxBytes} byte limit`,
-    };
-  }
-
-  const body = response.body;
-  if (!body || typeof body.getReader !== "function") {
-    const text = await response.text();
-    return new TextEncoder().encode(text).byteLength > maxBytes
-      ? { ok: false, error: tooBig }
-      : { ok: true, text };
-  }
-
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value || value.byteLength === 0) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      return { ok: false, error: tooBig };
-    }
-    chunks.push(value);
-  }
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, text: new TextDecoder().decode(bytes) };
-}
-
 /**
  * Fetch `url` and parse it as JSON.
  *
@@ -121,10 +67,12 @@ export async function loadRemoteSpec(
   try {
     const response = await doFetch(url, { signal: controller.signal });
     if (!response.ok) return { ok: false, error: `the host answered HTTP ${response.status}` };
-    const body = await readBoundedText(response, maxBytes);
+    // The cap is enforced while the body arrives, by the same reader the
+    // picture inliner uses. One rule for every network answer in this API.
+    const body = await readBoundedBody(response, maxBytes);
     if (!body.ok) return body;
     try {
-      return { ok: true, spec: JSON.parse(body.text) as unknown };
+      return { ok: true, spec: JSON.parse(boundedBodyText(body)) as unknown };
     } catch {
       return { ok: false, error: "the answer is not JSON" };
     }

@@ -109,6 +109,38 @@ describe("inlineImageAsDataUrl limits", () => {
     expect(warnings[0]).toContain("over the 8 byte limit");
   });
 
+  it("cancels a chunked picture at the cap, without buffering the whole answer", async () => {
+    // No content-length: the only way to bound this body is to stop reading it.
+    // 2000 kB of chunks would be buffered by `await response.blob()` before any
+    // size check could refuse it.
+    const state = { sent: 0, cancelled: false };
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (state.sent >= 2000) {
+          controller.close();
+          return;
+        }
+        state.sent += 1;
+        controller.enqueue(new Uint8Array(1024));
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stream, { headers: { "content-type": "image/png" } })),
+    );
+    const warnings: string[] = [];
+
+    const result = await inlineImageAsDataUrl(SOURCE, warnings, { maxBytes: 4096 });
+
+    expect(result).toBe(SOURCE);
+    expect(state.cancelled).toBe(true);
+    expect(state.sent).toBeLessThan(20);
+    expect(warnings[0]).toContain("over the 4096 byte limit");
+  });
+
   it("refuses a response that is not a picture", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => imageResponse("text/html")));
     const warnings: string[] = [];
