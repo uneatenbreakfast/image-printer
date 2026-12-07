@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   bootstrapFromSearch,
+  commitPageToApp,
   installImagePrinter,
   syncCommittedPage,
 } from "../src/appWiring";
 import { encodeSpecParam, type ApplyResult } from "../src/pageSpec";
-import { createCommittedPage } from "../src/pageSpecApply";
+import { applyToCommittedPage, createApplySequence, createCommittedPage } from "../src/pageSpecApply";
 import { INITIAL_EDITOR_STATE } from "../src/types";
 import type { EditorStates, LayoutMode } from "../src/types";
 
@@ -160,6 +161,93 @@ describe("bootstrapFromSearch", () => {
     expect(setNotice).toHaveBeenCalledWith(
       "The link's spec was not applied: the reader itself failed. The page was not changed.",
     );
+  });
+});
+
+describe("commitPageToApp", () => {
+  function makePage() {
+    return createCommittedPage({
+      layoutMode: "current" as LayoutMode,
+      canvasMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+      editorStates: initialStates(),
+    });
+  }
+
+  function spies() {
+    return {
+      setLayoutMode: vi.fn(),
+      setCanvasMargins: vi.fn(),
+      setEditorStates: vi.fn(),
+      setActiveEditor: vi.fn(),
+      clearNotice: vi.fn(),
+    };
+  }
+
+  const options = { templates: [], initialEditorState: INITIAL_EDITOR_STATE };
+
+  it("writes the committed page into the app state and drops the stale notice", async () => {
+    const store = makePage();
+    const target = spies();
+
+    await applyToCommittedPage(store, createApplySequence(), { layoutMode: "2x3" }, options, (next) =>
+      commitPageToApp(next, target),
+    );
+
+    expect(target.setLayoutMode).toHaveBeenCalledWith("2x3");
+    expect(target.setCanvasMargins).toHaveBeenCalledWith({ top: 0, bottom: 0, left: 0, right: 0 });
+    expect(target.setEditorStates).toHaveBeenCalledTimes(1);
+    expect(target.setActiveEditor).toHaveBeenCalledWith("top-left");
+    // The link notice says what the last apply did. This write made it false.
+    expect(target.clearNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the notice when the apply writes nothing", async () => {
+    const store = makePage();
+    const target = spies();
+    const sequence = createApplySequence();
+    const run = (spec: unknown) =>
+      applyToCommittedPage(store, sequence, spec, options, (next) => commitPageToApp(next, target));
+
+    await run({});
+    await run({ canvasMargins: {} });
+
+    // Nothing changed, so "The page was not changed" is still true.
+    expect(target.clearNotice).not.toHaveBeenCalled();
+  });
+
+  it("keeps the notice when a newer apply replaced this one", async () => {
+    const store = makePage();
+    const target = spies();
+    const sequence = createApplySequence();
+
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inlineImage = async () => {
+      await gate;
+      return "data:image/png;base64,iVBORw0KGgo=";
+    };
+
+    const older = applyToCommittedPage(
+      store,
+      sequence,
+      { images: ["https://x.test/slow.jpg"] },
+      { ...options, inlineImage },
+      (next) => commitPageToApp(next, target),
+    );
+    const newer = applyToCommittedPage(store, sequence, { layoutMode: "2x3" }, options, (next) =>
+      commitPageToApp(next, target),
+    );
+    await newer;
+    release();
+    const result = await older;
+
+    expect(result.superseded).toBe(true);
+    // Only the newer call wrote, so only it cleared the notice.
+    expect(target.clearNotice).toHaveBeenCalledTimes(1);
+    expect(target.setLayoutMode).toHaveBeenCalledWith("2x3");
+    expect(store.read().layoutMode).toBe("2x3");
   });
 });
 

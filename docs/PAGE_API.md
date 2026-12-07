@@ -229,13 +229,19 @@ supersede warning once, in that sentence.
   and tests cover nothing, inline, remote, 404, not-JSON, broken-value, an
   oversize answer and a host that never answers. An apply that throws — a bug in
   the app, not a bad spec — is turned into the same notice by
-  `applyBootstrappedSpec`, so a failed link is never silent.
+  `applyBootstrappedSpec`, so a failed link is never silent. The notice is
+  dropped as soon as an apply writes the page: it states what the last apply
+  did, so "The page was not changed" must not sit over a page that changed.
+  `commitPageToApp` in `src/appWiring.ts` does that on every write, and a call
+  that writes nothing (a replaced call, or `{}`) leaves the notice alone.
 - A saved template is data, and nothing validates it. A template with no
   `layoutMode`, or one that names an unknown layout, keeps the layout on screen
   and returns a warning; a template with a missing or non-numeric
   `canvasMargins` side uses the default `0` for that side and returns a warning.
-  So a damaged template cannot write `undefined` into the page, which used to
-  make every later `apply`, `get()` and `toUrl()` throw.
+  A side outside `0–100` is clamped, with a warning: the print path subtracts
+  `left * 3` and `right * 3` from the sheet width, so a stored `top: 5000`
+  printed a blank sheet. So a damaged template cannot write `undefined` into the
+  page, which used to make every later `apply`, `get()` and `toUrl()` throw.
 - The same rule guards every path a saved template reaches the page by.
   `templatePageSettings` in `src/pageSpecApply.ts` runs both when a template
   thumbnail is clicked and when a spec names a template, so the two entry points

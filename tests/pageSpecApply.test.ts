@@ -20,6 +20,7 @@ import {
   createCommittedPage,
   knownLayout,
   marginsAfterCommit,
+  marginsFromValue,
   resolvePageSpec,
   savedPageSettings,
   statesAfterCommit,
@@ -36,6 +37,7 @@ import type {
   EditorStates,
   LayoutMode,
 } from "../src/types";
+import { LIMITS } from "../src/types";
 
 const DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -1029,6 +1031,65 @@ describe("a saved template or Drive file loaded by the app", () => {
     expect(warnings).toEqual([]);
     expect(store.read().layoutMode).toBe(instax.layoutMode);
     expect(store.read().canvasMargins).toEqual(instax.canvasMargins);
+  });
+
+  /**
+   * A finite number is not a usable margin. `preparePrintContent` computes
+   * `contentWidth = highResWidth - left * 3 - right * 3`, so a stored 5000 made
+   * the print area negative and printed a blank sheet, with only a console
+   * warning. The spec path already clamps to `LIMITS.canvasMargins`; a stored
+   * template and a Drive file must land in the same range.
+   */
+  it("clamps a margin side outside the slider range instead of printing blank", async () => {
+    const warnings: string[] = [];
+
+    const margins = marginsFromValue(
+      { top: 5000, bottom: -5, left: 7, right: 8 },
+      "the saved page",
+      warnings,
+    );
+
+    expect(margins).toEqual({ top: LIMITS.canvasMargins.max, bottom: LIMITS.canvasMargins.min, left: 7, right: 8 });
+    expect(warnings.join(" ")).toContain("top 5000");
+    expect(warnings.join(" ")).toContain("clamped to 100");
+    expect(warnings.join(" ")).toContain("bottom -5");
+    expect(warnings.join(" ")).toContain("clamped to 0");
+  });
+
+  it("keeps the print area positive for a template saved with a huge margin", async () => {
+    const { store, warnings } = loadTemplate(
+      stored({ canvasMargins: { top: 5000, bottom: -5, left: 9, right: 4 } }),
+      "current",
+    );
+    const page = store.read();
+
+    expect(page.canvasMargins).toEqual({
+      top: LIMITS.canvasMargins.max,
+      bottom: LIMITS.canvasMargins.min,
+      left: 9,
+      right: 4,
+    });
+    expect(warnings.join(" ")).toContain("clamped");
+
+    // The same arithmetic `preparePrintContent` does.
+    const sheetWidth = 1200;
+    const contentWidth = sheetWidth - page.canvasMargins.left * 3 - page.canvasMargins.right * 3;
+    expect(contentWidth).toBeGreaterThan(0);
+  });
+
+  it("clamps a Drive file's margin sides through the same check", () => {
+    const settings = savedPageSettings(
+      { layoutMode: "2x3", canvasMargins: { top: -5, bottom: 5000, left: 4, right: 6 } },
+      "current",
+    );
+
+    expect(settings.canvasMargins).toEqual({
+      top: LIMITS.canvasMargins.min,
+      bottom: LIMITS.canvasMargins.max,
+      left: 4,
+      right: 6,
+    });
+    expect(settings.warnings.join(" ")).toContain("clamped");
   });
 
   /**

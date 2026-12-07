@@ -36,7 +36,12 @@ import {
 } from "./pageSpecApply";
 import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
 import { inlineImageAsDataUrl } from "./inlineImage";
-import { bootstrapFromSearch, installImagePrinter, syncCommittedPage } from "./appWiring";
+import {
+  bootstrapFromSearch,
+  commitPageToApp,
+  installImagePrinter,
+  syncCommittedPage,
+} from "./appWiring";
 import SpecPanel from "./components/SpecPanel";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
@@ -1023,12 +1028,19 @@ setActiveState(prev => ({
         // this tick reads the page this commit made. It merges against the page
         // on screen, which keeps an edit the user made while the images were
         // downloading — the layout as well as the cards and the margins.
-        (next) => {
-          setLayoutMode(next.layoutMode);
-          setCanvasMargins(next.canvasMargins);
-          setEditorStates(next.editorStates);
-          if (next.layoutMode !== "current") setActiveEditor("top-left");
-        },
+        //
+        // `commitPageToApp` also drops the share-link notice: it states what
+        // the last apply did, so "The page was not changed" cannot stay on
+        // screen over a page that just changed. A call that writes nothing
+        // never reaches here, so its notice keeps its truth.
+        (next) =>
+          commitPageToApp(next, {
+            setLayoutMode,
+            setCanvasMargins,
+            setEditorStates,
+            setActiveEditor,
+            clearNotice: () => setSpecNotice(null),
+          }),
       );
 
       console.info("[imagePrinter] apply", result);

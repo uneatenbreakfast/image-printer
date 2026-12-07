@@ -20,7 +20,7 @@ import type {
   LayoutMode,
   Slot,
 } from "./types";
-import { ALL_SLOTS, INITIAL_EDITOR_STATE } from "./types";
+import { ALL_SLOTS, INITIAL_EDITOR_STATE, LIMITS } from "./types";
 import {
   DEFAULT_MARGINS,
   LAYOUT_MODES,
@@ -118,10 +118,25 @@ export function marginsFromValue(
   const saved = value as Partial<CanvasMargins> | undefined;
   const margins: CanvasMargins = { ...DEFAULT_MARGINS };
   const bad: string[] = [];
+  const { min, max } = LIMITS.canvasMargins;
   for (const side of ["top", "bottom", "left", "right"] as const) {
     const side_ = isRecord(saved) ? saved[side] : undefined;
-    if (typeof side_ === "number" && Number.isFinite(side_)) margins[side] = side_;
-    else bad.push(side);
+    if (typeof side_ !== "number" || !Number.isFinite(side_)) {
+      bad.push(side);
+      continue;
+    }
+    // A number is not enough: the print path subtracts `left * 3` and
+    // `right * 3` from the sheet width, so a stored 5000 printed a blank
+    // sheet. The spec path already clamps to `LIMITS.canvasMargins`; a saved
+    // template and a Drive file go through the same range here.
+    if (side_ < min || side_ > max) {
+      margins[side] = Math.min(max, Math.max(min, side_));
+      warnings.push(
+        `${label}: canvasMargins ${side} ${side_} is outside ${min}–${max}, so it is clamped to ${margins[side]}`,
+      );
+      continue;
+    }
+    margins[side] = side_;
   }
   if (bad.length > 0) {
     warnings.push(

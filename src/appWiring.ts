@@ -17,6 +17,7 @@
 import type { ApplyResult } from "./pageSpec";
 import type { CommittedPage, CommittedPageStore } from "./pageSpecApply";
 import type { RemoteSpecOptions } from "./remoteSpec";
+import type { CanvasMargins, EditorStates, LayoutMode, Slot } from "./types";
 import {
   applyBootstrappedSpec,
   loadPageSpecFromSearch,
@@ -99,4 +100,35 @@ export function syncCommittedPage(
   page: CommittedPage,
 ): void {
   store?.sync(page);
+}
+
+/** The React setters a page commit writes through. */
+export interface PageCommitTarget {
+  setLayoutMode: (mode: LayoutMode) => void;
+  setCanvasMargins: (margins: CanvasMargins) => void;
+  setEditorStates: (states: EditorStates) => void;
+  setActiveEditor: (slot: Slot) => void;
+  /** Drop the share-link notice. */
+  clearNotice: () => void;
+}
+
+/**
+ * Push a committed page into the state the render reads, and drop the notice.
+ *
+ * The step lived in the commit callback inside `App`, where no test could reach
+ * it: delete the `setSpecNotice(null)` line and a red banner saying "The page
+ * was not changed" stayed on top of a page that had just changed, with every
+ * test still green.
+ *
+ * The notice states what the last apply did. A commit only runs when the page
+ * was written, so the sentence is false by then and goes with the write. An
+ * apply that writes nothing (a superseded call, or `{}`) does not commit, so
+ * the notice stays true and stays on screen.
+ */
+export function commitPageToApp(next: CommittedPage, target: PageCommitTarget): void {
+  target.setLayoutMode(next.layoutMode);
+  target.setCanvasMargins(next.canvasMargins);
+  target.setEditorStates(next.editorStates);
+  if (next.layoutMode !== "current") target.setActiveEditor("top-left");
+  target.clearNotice();
 }
