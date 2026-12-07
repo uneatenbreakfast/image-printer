@@ -155,8 +155,10 @@ describe("resolvePageSpec template and image order", () => {
     expect(result.errors[0]).toContain('template "no-such-template": not found');
     expect(result.errors[0]).toContain("instax-3");
     expect(result.applied.template).toBeNull();
-    // Falls back to the layout on screen, so the image still lands.
-    expect(commit.layoutMode).toBe("current");
+    // Falls back to the layout on screen, so the image still lands. The commit
+    // names no layout — the spec asked for none — so the live one is kept.
+    expect(commit.layoutMode).toBeUndefined();
+    expect(result.applied.layoutMode).toBe("current");
     expect(states["top-left"].imageDataUrl).toBe("https://x.test/a.jpg");
     expect(commit.write).toBe(true);
   });
@@ -320,6 +322,7 @@ describe("resolvePageSpec no-op specs", () => {
     ["an empty editors object", { editors: {} }],
     ["an editor object with no usable key", { editors: { "top-left": {} } }],
     ["a version alone", { version: 1 }],
+    ["an empty margins object", { canvasMargins: {} }],
   ];
 
   for (const [label, spec] of noOps) {
@@ -354,6 +357,18 @@ describe("resolvePageSpec no-op specs", () => {
     expect(wasWritten(result)).toBe(false);
     expect(applyResultMessage(result)).toBe("Not applied. 1 error(s) below.");
   });
+
+  it("does not count margins whose every side was rejected", async () => {
+    const { result, commit } = await apply({ canvasMargins: { top: "8" } });
+    // The value is rejected, so no side is kept: no margins, no write.
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(" ")).toContain("spec.canvasMargins.top");
+    expect(commit.write).toBe(false);
+    expect(commit.margins).toBeUndefined();
+    expect(result.nothingToApply).toBe(true);
+    expect(wasWritten(result)).toBe(false);
+    expect(applyResultMessage(result)).toBe("Not applied. 1 error(s) below.");
+  });
 });
 
 describe("resolvePageSpec write reporting", () => {
@@ -384,6 +399,16 @@ describe("resolvePageSpec write reporting", () => {
     expect(result.applied.cards).toEqual([]);
     expect(result.nothingToApply).toBe(false);
     expect(applyResultMessage(result)).toBe("Applied.");
+  });
+
+  it("counts margins as a write when at least one side was kept", async () => {
+    const { result, commit } = await apply({ canvasMargins: { top: 8, bottom: "x" } });
+    expect(commit.write).toBe(true);
+    expect(commit.margins).toEqual({ top: 8 });
+    expect(result.nothingToApply).toBe(false);
+    expect(applyResultMessage(result)).toBe(
+      "Applied with 1 problem(s) — the page changed. See below.",
+    );
   });
 });
 
@@ -811,11 +836,13 @@ describe("resolvePageSpec hardens a saved template", () => {
       layoutMode: "2x3",
     });
 
-    // No `undefined` may reach the store or the result.
-    expect(commit.layoutMode).toBe("2x3");
+    // No `undefined` may reach the store or the result. The commit names no
+    // layout, so the store keeps the live one; the result reports the resolved
+    // layout the pictures were mapped onto.
+    expect(commit.layoutMode).toBeUndefined();
     expect(result.applied.layoutMode).toBe("2x3");
     expect(Object.keys(LAYOUT_SLOTS)).toContain(result.applied.layoutMode);
-    expect(LAYOUT_SLOTS[commit.layoutMode]).toEqual(["top-left", "top-right"]);
+    expect(LAYOUT_SLOTS[result.applied.layoutMode]).toEqual(["top-left", "top-right"]);
     expect(result.warnings.join(" ")).toContain("layoutMode is missing");
     expect(result.warnings.join(" ")).toContain("2x3");
     expect(result.errors).toEqual([]);
@@ -829,8 +856,9 @@ describe("resolvePageSpec hardens a saved template", () => {
       layoutMode: "current",
     });
 
-    expect(commit.layoutMode).toBe("current");
-    expect(LAYOUT_SLOTS[commit.layoutMode]).toEqual(["top-left"]);
+    expect(commit.layoutMode).toBeUndefined();
+    expect(result.applied.layoutMode).toBe("current");
+    expect(LAYOUT_SLOTS[result.applied.layoutMode]).toEqual(["top-left"]);
     expect(result.warnings.join(" ")).toContain('"banana" is not a known layout');
   });
 

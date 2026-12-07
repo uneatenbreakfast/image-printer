@@ -992,7 +992,7 @@ setActiveState(prev => ({
         // The store is written first and synchronously, so the next call in
         // this tick reads the page this commit made. It merges against the page
         // on screen, which keeps an edit the user made while the images were
-        // downloading.
+        // downloading — the layout as well as the cards and the margins.
         (next) => {
           setLayoutMode(next.layoutMode);
           setCanvasMargins(next.canvasMargins);

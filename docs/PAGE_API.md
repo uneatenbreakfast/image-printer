@@ -135,6 +135,12 @@ layout on screen now. So `{ "template": "instax-3", "images": [a, b, c, d] }`
 fills all four instax cards. An explicit `editors.<card>.image` wins for that
 card.
 
+A spec that names no `layoutMode` and no template leaves the layout alone. The
+pictures are still mapped onto the layout on screen when the call starts, but the
+commit does not write that layout back: a layout the user changes while the
+pictures download is kept, the same way a card edit or a margin change during the
+download is kept. Name `layoutMode` or a `template` to change the layout.
+
 `http(s)` images are fetched and inlined as data URLs so the print canvas stays
 clean. If the fetch fails (no CORS header, 404, offline) the URL is used as-is
 and a warning is returned — the page still shows the image, but printing may
@@ -167,12 +173,13 @@ The rest of the valid spec still applies. `ok` is `true` only when `errors` is
 empty. Read `errors` before you claim the page is set.
 
 A spec can also ask for no change. `{}`, `{"images": []}`, `{"editors": {}}`,
-`{"editors": {"top-left": {}}}` and `{"version": 1}` all write nothing, because
-they name no template, no layout, no margins, no reset and no card patch. A card
-whose values were all rejected holds no patch either, so it is not counted. Such
-a result is `ok: true` with an empty `applied.cards`, and it carries
-`"nothingToApply": true`. The panel says "Nothing to apply." and hides the green
-summary.
+`{"editors": {"top-left": {}}}`, `{"version": 1}` and `{"canvasMargins": {}}`
+all write nothing, because they name no template, no layout, no kept margin, no
+reset and no card patch. A card whose values were all rejected holds no patch
+either, so it is not counted; the same rule covers a margins object whose every
+side was rejected. Such a result is `ok: true` with an empty `applied.cards`,
+and it carries `"nothingToApply": true`. The panel says "Nothing to apply." and
+hides the green summary.
 
 `nothingToApply` is on every result, and it carries the commit's own `write`
 decision. `"nothingToApply": false` means the page changed, so do not infer the

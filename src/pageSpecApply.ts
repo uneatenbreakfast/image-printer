@@ -59,7 +59,12 @@ export type PageSpecBase = "current" | "reset" | "template";
 export interface PageSpecCommit {
   /** False when the spec changed nothing, so the caller must not write state. */
   write: boolean;
-  layoutMode: LayoutMode;
+  /**
+   * The layout the spec asked for: its own `layoutMode` or a template's.
+   * `undefined` means the spec named none, and the commit keeps the layout on
+   * screen — a layout the user changes while a picture downloads must survive.
+   */
+  layoutMode?: LayoutMode;
   base: PageSpecBase;
   /** Card states to start from when `base` is "template". */
   baseStates?: EditorStates;
@@ -128,8 +133,10 @@ function marginsFromTemplate(
   return margins;
 }
 
-function nothingToWrite(layoutMode: LayoutMode): PageSpecCommit {
-  return { write: false, layoutMode, base: "current", patches: {}, qrDataUrls: {} };
+function nothingToWrite(): PageSpecCommit {
+  // No layout is named, so a commit would keep the live one. This plan is never
+  // committed (`write` is false), but its shape stays honest.
+  return { write: false, base: "current", patches: {}, qrDataUrls: {} };
 }
 
 function emptyResult(layoutMode: LayoutMode, errors: string[]): ApplyResult {
@@ -265,7 +272,7 @@ export async function resolvePageSpec(
       const reason = error instanceof Error ? error.message : String(error);
       return {
         result: emptyResult(input.layoutMode, [`spec: not valid JSON (${reason})`]),
-        commit: nothingToWrite(input.layoutMode),
+        commit: nothingToWrite(),
       };
     }
   }
@@ -282,6 +289,9 @@ export async function resolvePageSpec(
   }
   let baseStates: EditorStates | undefined;
   let baseMargins: CanvasMargins | undefined;
+  // The layout this spec asked for. Left unset when it names none, so the commit
+  // can keep the layout the user puts on screen while the pictures download.
+  let askedLayout: LayoutMode | undefined;
   let usedTemplate: string | null = null;
 
   const askedTemplate =
@@ -308,6 +318,7 @@ export async function resolvePageSpec(
       const templateLayout = knownLayout(template.layoutMode);
       if (templateLayout) {
         baseLayout = templateLayout;
+        askedLayout = templateLayout;
       } else {
         const named =
           typeof template.layoutMode === "string" && template.layoutMode
@@ -337,7 +348,10 @@ export async function resolvePageSpec(
     baseMargins = { ...DEFAULT_MARGINS };
   }
 
-  const layout = page.layoutMode ?? baseLayout;
+  // A layout the spec names itself outranks the template's.
+  if (page.layoutMode !== undefined) askedLayout = page.layoutMode;
+
+  const layout = askedLayout ?? baseLayout;
   const visibleSlots = LAYOUT_SLOTS[layout];
   const cards = Object.keys(page.editors) as Slot[];
   for (const slot of cards) {
@@ -429,7 +443,9 @@ export async function resolvePageSpec(
     result,
     commit: {
       write,
-      layoutMode: layout,
+      // Only a layout the spec asked for, so a spec that names none keeps the
+      // live layout instead of writing back the value read at call time.
+      ...(askedLayout ? { layoutMode: askedLayout } : {}),
       base,
       ...(baseStates ? { baseStates } : {}),
       ...(baseMargins ? { baseMargins } : {}),
@@ -516,7 +532,9 @@ export function createCommittedPage(initial: CommittedPage): CommittedPageStore 
     read: () => page,
     commit(plan, initialEditorState) {
       page = {
-        layoutMode: plan.layoutMode,
+        // A plan that names no layout keeps the live one: the user may have
+        // changed it while the pictures downloaded, and that edit wins.
+        layoutMode: plan.layoutMode ?? page.layoutMode,
         // Merged against the page the last commit made, never against a render,
         // so a chain of commits in one tick builds up correctly.
         canvasMargins: marginsAfterCommit(page.canvasMargins, plan),
@@ -539,6 +557,10 @@ export function createCommittedPage(initial: CommittedPage): CommittedPageStore 
  * read from the store at call time: a second call therefore maps its pictures
  * onto the layout the first call committed, instead of the layout of the last
  * render.
+ *
+ * That read only decides which cards the call maps onto. A spec that names no
+ * layout leaves the commit's layout unset, so a layout the user changes while
+ * the pictures download is kept: the read must not become a write.
  */
 export async function applyToCommittedPage(
   store: CommittedPageStore,

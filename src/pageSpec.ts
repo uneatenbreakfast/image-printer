@@ -428,7 +428,11 @@ export function normalizePageSpec(
         });
         if (parsed !== undefined) margins[side] = parsed;
       }
-      page.canvasMargins = margins;
+      // Only a kept side counts. `{ canvasMargins: {} }` and a margins object
+      // whose every side was rejected leave no patch at all, the same rule this
+      // function already applies to a card whose values were all refused. A
+      // value nobody kept must not read as a write.
+      if (Object.keys(margins).length > 0) page.canvasMargins = margins;
     }
   }
 
@@ -867,8 +871,9 @@ contrast ${LIMITS.contrast.min}–${LIMITS.contrast.max}, brightness ${LIMITS.br
 borderThickness ${LIMITS.borderThickness.min}–${LIMITS.borderThickness.max}, cornerRadius ${LIMITS.cornerRadius.min}–${LIMITS.cornerRadius.max},
 canvasMargins ${LIMITS.canvasMargins.min}–${LIMITS.canvasMargins.max}, fontSize ${LIMITS.textFontSize.min}–${LIMITS.textFontSize.max},
 QR size ${LIMITS.qrSize.min}–${LIMITS.qrSize.max}. A value outside its range is an error.
-A spec that names no change ({}, empty images[]) writes nothing: the result is
-ok with nothingToApply: true and the panel says "Nothing to apply."
+A spec that names no change ({}, empty images[], empty canvasMargins) writes
+nothing: the result is ok with nothingToApply: true and the panel says "Nothing
+to apply." A spec with no layoutMode and no template keeps the layout on screen.
 A link holds the whole spec: links over ${MAX_SPEC_URL_LENGTH} characters are refused, and a hosted
 ?specUrl= file is capped at 1 MB, so a spec with data: images fits neither.
 Use http(s) image URLs, or apply the spec directly. A link that fails says why.

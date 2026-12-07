@@ -35,7 +35,8 @@ function makePage() {
 function plan(overrides: Partial<PageSpecCommit> = {}): PageSpecCommit {
   return {
     write: true,
-    layoutMode: "current",
+    // A plan names a layout only when the spec asked for one; otherwise the
+    // commit keeps the layout on screen.
     base: "current",
     patches: {},
     qrDataUrls: {},
@@ -100,6 +101,16 @@ describe("the committed page", () => {
     expect(page.read().editorStates["top-right"].borderThicknessTop).toBe(3);
   });
 
+  it("keeps the live layout when the plan names none", () => {
+    const page = makePage();
+    // The user changed the layout after the spec was resolved.
+    page.sync({ ...page.read(), layoutMode: "4cards" });
+
+    page.commit(plan(), INITIAL_EDITOR_STATE);
+
+    expect(page.read().layoutMode).toBe("4cards");
+  });
+
   it("adopts a page written by a Drive load or a template", () => {
     const page = makePage();
     const states = initialStates();
@@ -149,6 +160,59 @@ describe("an apply against the committed page", () => {
     expect(second.warnings).toEqual([]);
     expect(page.read().layoutMode).toBe("4cards-portrait");
     expect(page.read().editorStates["bottom-right"].imageDataUrl).toBe(DATA_URL);
+  });
+
+  it("keeps a layout the user changed while one picture was downloading", async () => {
+    const page = makePage();
+    const sequence = createApplySequence();
+    let releasePicture: () => void = () => undefined;
+    const pictureGate = new Promise<void>((resolve) => {
+      releasePicture = resolve;
+    });
+    const options = {
+      templates,
+      initialEditorState: INITIAL_EDITOR_STATE,
+      encodeQr: async () => DATA_URL,
+      inlineImage: async () => {
+        await pictureGate;
+        return DATA_URL;
+      },
+    };
+
+    // The spec names no layout: its card settings and its picture only.
+    const pending = applyToCommittedPage(
+      page,
+      sequence,
+      { images: ["https://x.test/a.jpg"], editors: { "top-left": { scale: 2 } } },
+      options,
+    );
+
+    // While the picture downloads, the user switches to the 4-card layout.
+    page.sync({ ...page.read(), layoutMode: "4cards" });
+    releasePicture();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    // The call read "current" when it started. That read must not be written
+    // back: the layout the user chose during the download survives.
+    expect(page.read().layoutMode).toBe("4cards");
+    expect(page.read().editorStates["top-left"].scale).toBe(2);
+  });
+
+  it("writes the layout the spec named even when the user changed it meanwhile", async () => {
+    const page = makePage();
+    const sequence = createApplySequence();
+
+    const pending = applyToCommittedPage(
+      page,
+      sequence,
+      { layoutMode: "2x3" },
+      { templates, initialEditorState: INITIAL_EDITOR_STATE },
+    );
+    page.sync({ ...page.read(), layoutMode: "4cards" });
+    await pending;
+
+    expect(page.read().layoutMode).toBe("2x3");
   });
 
   it("reports the page it just wrote to a caller that reads in the same tick", async () => {
