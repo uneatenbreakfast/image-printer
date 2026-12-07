@@ -242,14 +242,55 @@ function emptyResult(layoutMode: LayoutMode, errors: string[]): ApplyResult {
 }
 
 /** Copy one template card, with no picture and no shared nested arrays. */
-function stateFromTemplate(state: EditorState): EditorState {
+function stateFromTemplate(state: unknown): EditorState {
+  return { ...readableState(state), imageDataUrl: null };
+}
+
+/**
+ * A saved card state, made safe to read.
+ *
+ * A card from localStorage or Drive is never validated. `Editor.tsx` maps over
+ * `texts` and `qrCodes`, and `stateToPageSpec` maps over them again for `get()`
+ * and `toUrl()`, so a card saved without those keys threw "Cannot read
+ * properties of undefined (reading 'map')" and the page could not be read or
+ * shared for the rest of the session. A missing key becomes `[]`, a missing
+ * scalar takes its fresh default, and the nested arrays are copied so an edit
+ * of the page cannot write back into the saved file.
+ */
+function readableState(value: unknown): EditorState {
+  const saved = isRecord(value) ? (value as Partial<EditorState>) : {};
+  const defined = Object.fromEntries(
+    Object.entries(saved).filter(([, field]) => field !== undefined),
+  );
   return {
-    ...state,
-    // Images are not saved in a template; they come from the spec or the user.
-    imageDataUrl: null,
-    // Copied, so an edit of the page cannot write back into the template.
-    texts: (state.texts ?? []).map((text) => ({ ...text })),
-    qrCodes: (state.qrCodes ?? []).map((code) => ({ ...code })),
+    ...INITIAL_EDITOR_STATE,
+    ...defined,
+    imageDataUrl: typeof saved.imageDataUrl === "string" ? saved.imageDataUrl : null,
+    texts: Array.isArray(saved.texts) ? saved.texts.map((text) => ({ ...text })) : [],
+    qrCodes: Array.isArray(saved.qrCodes) ? saved.qrCodes.map((code) => ({ ...code })) : [],
+  };
+}
+
+/**
+ * Four card states from a saved map of cards.
+ *
+ * One rule for every saved source, so a template and a Drive file cannot
+ * drift. A saved file is never validated, so a missing card must not throw: it
+ * falls back to the first card the file holds, and then to a fresh card state.
+ * `convert` is the one difference between the sources.
+ */
+function cardStatesFrom(
+  saved: unknown,
+  convert: (state: EditorState) => EditorState,
+): EditorStates {
+  const cards = isRecord(saved) ? (saved as Partial<EditorStates>) : {};
+  const first = cards["top-left"];
+  const card = (slot: Slot) => convert(readableState(isRecord(cards[slot]) ? cards[slot] : first));
+  return {
+    "top-left": card("top-left"),
+    "top-right": card("top-right"),
+    "bottom-left": card("bottom-left"),
+    "bottom-right": card("bottom-right"),
   };
 }
 
@@ -259,24 +300,23 @@ function stateFromTemplate(state: EditorState): EditorState {
  * The one rule for "a template becomes four cards": the layout settings are
  * copied and the picture is dropped. `loadComprehensiveTemplate` in the app and
  * `resolvePageSpec` here both call this, so the rule cannot drift.
- *
- * A saved template comes from localStorage or Drive and is never validated, so
- * a missing card must not throw. A card the file does not hold falls back to
- * the first card it does hold, and then to a fresh card state.
  */
 function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
-  const saved = template.editorStates as Partial<EditorStates> | undefined;
-  const fallback = saved?.["top-left"] ?? INITIAL_EDITOR_STATE;
-  const card = (slot: Slot) => stateFromTemplate(saved?.[slot] ?? fallback);
-  return {
-    "top-left": card("top-left"),
-    "top-right": card("top-right"),
-    "bottom-left": card("bottom-left"),
-    "bottom-right": card("bottom-right"),
-  };
+  return cardStatesFrom(template.editorStates, stateFromTemplate);
 }
 
 export { statesFromTemplate };
+
+/**
+ * Card states from a page saved to Drive.
+ *
+ * The same card check a template gets: a missing card or a card without
+ * `texts`/`qrCodes` is repaired before it reaches the store. The picture is
+ * kept, because a Drive file holds the whole page.
+ */
+export function statesFromSaved(saved: unknown): EditorStates {
+  return cardStatesFrom(saved, (state) => state);
+}
 
 /** One apply call's ticket. `isCurrent()` says whether a newer call has started. */
 export interface ApplySequenceTicket {

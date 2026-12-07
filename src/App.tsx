@@ -29,6 +29,7 @@ import {
   createApplySequence,
   createCommittedPage,
   savedPageSettings,
+  statesFromSaved,
   statesFromTemplate,
   templatePageSettings,
   type CommittedPageStore,
@@ -972,9 +973,15 @@ setActiveState(prev => ({
         console.warn(`[imagePrinter] ${warning}`);
       }
 
-      // Restore editor states (images included)
-      if (data.editorStates) {
-        setEditorStates(data.editorStates);
+      // Restore editor states (images included). A Drive file is never
+      // validated either, so the cards go through the same check a saved
+      // template gets: a missing card or a card without `texts`/`qrCodes`
+      // would otherwise reach the store, and `Editor.tsx` (`texts.map`) and
+      // `get()` (`stateToPageSpec`) would then throw for the rest of the
+      // session. A file with no cards at all leaves the page alone, the way a
+      // file with no margins does.
+      if (data.editorStates !== undefined) {
+        setEditorStates(statesFromSaved(data.editorStates));
       }
 
       setDriveStatus("idle");

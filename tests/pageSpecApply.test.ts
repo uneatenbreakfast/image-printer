@@ -23,6 +23,7 @@ import {
   resolvePageSpec,
   savedPageSettings,
   statesAfterCommit,
+  statesFromSaved,
   statesFromTemplate,
   SUPERSEDED_WARNING,
   supersededResult,
@@ -37,6 +38,16 @@ import type {
 } from "../src/types";
 
 const DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
+
+const TEXT = {
+  id: "one",
+  x: 1,
+  y: 1,
+  content: "one",
+  fontSize: 10,
+  fontFamily: "Arial",
+  fill: "#000000",
+};
 
 const baseState: EditorState = {
   imageDataUrl: null,
@@ -1048,5 +1059,95 @@ describe("a saved template or Drive file loaded by the app", () => {
     // The raw checks the app used to call are still sound on their own.
     expect(knownLayout("4card")).toBeUndefined();
     expect(knownLayout("4cards-portrait")).toBe("4cards-portrait");
+  });
+
+  /**
+   * A Drive file is never validated, and the app used to adopt its card states
+   * raw. A card saved without `texts`/`qrCodes`, or a file missing a whole
+   * card, wrote an incomplete card into React state and the committed store:
+   * `stateToPageSpec` threw on `texts.map` for `get()` and `toUrl()`, and
+   * `Editor.tsx` threw on the same arrays for the render. It is the same class
+   * of failure as a damaged layout or margins, one field away.
+   */
+  it("repairs a Drive file's partial cards before they reach the page", async () => {
+    const saved = {
+      "top-left": {
+        ...baseState,
+        imageDataUrl: DATA_URL,
+        defaultTextContent: "first",
+        // A truncated card: the two arrays are gone.
+        texts: undefined,
+        qrCodes: undefined,
+      },
+      "top-right": { ...baseState, defaultTextContent: "second" },
+      "bottom-left": { ...baseState, defaultTextContent: "third" },
+      // No `bottom-right` card at all.
+    } as unknown as EditorStates;
+
+    const settings = savedPageSettings({ layoutMode: "4cards", canvasMargins: {} }, "current");
+    const store = createCommittedPage({
+      layoutMode: settings.layoutMode,
+      canvasMargins: settings.canvasMargins ?? DEFAULT_MARGINS,
+      editorStates: statesFromSaved(saved),
+    });
+    const page = store.read();
+
+    for (const slot of ["top-left", "top-right", "bottom-left", "bottom-right"] as const) {
+      const card = page.editorStates[slot];
+      // What `Editor.tsx` renders, the calls that used to throw.
+      expect(() => card.texts.map((text) => text.content)).not.toThrow();
+      expect(() => card.qrCodes.map((code) => code.dataUrl)).not.toThrow();
+      // Every scalar holds a real value, so the controls and the print path read one.
+      expect(typeof card.defaultTextContent).toBe("string");
+      expect(Number.isFinite(card.scale)).toBe(true);
+      expect(Number.isFinite(card.cornerRadius)).toBe(true);
+    }
+
+    // A card the file does not hold falls back to the first card it does hold.
+    expect(page.editorStates["bottom-right"].defaultTextContent).toBe("first");
+    expect(page.editorStates["top-left"].texts).toEqual([]);
+    // A Drive file keeps the picture; a template drops it.
+    expect(page.editorStates["top-left"].imageDataUrl).toBe(DATA_URL);
+
+    // `get()` and `toUrl()`, the two calls that used to throw for the session.
+    const snapshot = stateToPageSpec(page);
+    expect(snapshot.layoutMode).toBe("4cards");
+    expect(Object.keys(snapshot.editors)).toEqual([
+      "top-left",
+      "top-right",
+      "bottom-left",
+      "bottom-right",
+    ]);
+    const url = buildSpecUrl("https://example.test/index.html", snapshot);
+    expect(url.error).toBeUndefined();
+    expect(url.url).toContain("?page=");
+
+    // The repaired page still takes a later apply.
+    const second = await applyToCommittedPage(
+      store,
+      createApplySequence(),
+      { editors: { "top-left": { texts: [{ text: "after" }] } } },
+      { templates, initialEditorState: baseState },
+    );
+    expect(second.errors).toEqual([]);
+    expect(store.read().editorStates["top-left"].texts[0].content).toBe("after");
+  });
+
+  it("gives a Drive file with no usable cards four fresh ones, and copies shared arrays", () => {
+    for (const saved of [undefined, null, "not cards", 42, {}]) {
+      const states = statesFromSaved(saved);
+      for (const slot of ["top-left", "top-right", "bottom-left", "bottom-right"] as const) {
+        expect(states[slot]).toEqual(baseState);
+      }
+    }
+
+    // Two cards that fall back to the same saved card must not share its arrays,
+    // or an edit of one card would edit the other.
+    const states = statesFromSaved({
+      "top-left": { ...baseState, texts: [{ ...TEXT }] },
+    });
+    states["top-right"].texts.push({ ...TEXT, id: "second" });
+    expect(states["top-left"].texts).toHaveLength(1);
+    expect(states["top-left"].texts[0].id).toBe("one");
   });
 });

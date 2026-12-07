@@ -243,6 +243,14 @@ supersede warning once, in that sentence.
   file with no margins leaves the page's own margins alone. Each path warns once
   per damaged value, and a module test proves the committed page stays readable
   by `get()`, `toUrl()` and the print margins.
+- A saved card is data as well. `statesFromSaved` runs on the card states of a
+  Drive file, and `statesFromTemplate` on the cards of a template: a card the
+  file does not hold falls back to the first card it does hold, and then to a
+  fresh card; a card without `texts` or `qrCodes` gets `[]`, and a missing
+  number takes its fresh default. Without that check, a partial Drive card
+  reached the store and `stateToPageSpec` (`get()`, `toUrl()`) and the editor
+  render threw `Cannot read properties of undefined (reading 'map')` for the
+  rest of the session. A Drive file keeps its pictures; a template drops them.
 - A link that applies but warns also opens that panel. The common case is the
   example spec above: `https://example.com/*.jpg` refuses a browser fetch, so
   the picture keeps its URL and the page will not print correctly. The notice
