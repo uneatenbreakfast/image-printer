@@ -10,11 +10,39 @@
  */
 import {
   API_HELP,
+  LAYOUT_SLOTS,
   buildSpecUrl,
   specSourceFor,
+  templateNameError,
   type ApplyResult,
 } from "./pageSpec";
-import type { ComprehensiveTemplate } from "./types";
+import { comprehensiveTemplateFrom, type CommittedPage } from "./pageSpecApply";
+import type {
+  CanvasMargins,
+  ComprehensiveTemplate,
+  LayoutMode,
+  Slot,
+} from "./types";
+
+/** What `saveTemplate` wrote, so a caller can report it without reading again. */
+export interface SavedTemplateSummary {
+  layoutMode: LayoutMode;
+  canvasMargins: CanvasMargins;
+  cards: Slot[];
+  texts: number;
+  qrCodes: number;
+  /** True when a template with that name was replaced. */
+  replaced: boolean;
+}
+
+/** The answer of `imagePrinter.saveTemplate`. */
+export interface SaveTemplateResult {
+  ok: boolean;
+  name: string;
+  errors: string[];
+  warnings: string[];
+  saved?: SavedTemplateSummary;
+}
 
 /** The app state the handle reads, resolved fresh on every call. */
 export interface PageApiState {
@@ -22,10 +50,16 @@ export interface PageApiState {
   apply: (spec: unknown) => Promise<ApplyResult>;
   /** The current page as a spec. */
   get: () => unknown;
+  /** The page as committed now, with the pictures it holds. */
+  page: () => CommittedPage;
   /** Address of the page now, used to build and read share links. */
   href: () => string;
   /** Comprehensive templates on offer now. */
   templates: () => ComprehensiveTemplate[];
+  /** The built-in templates, which a save may not overwrite. */
+  builtInTemplates: () => ComprehensiveTemplate[];
+  /** Store that template, replacing one with the same name. True when it did. */
+  saveTemplate: (template: ComprehensiveTemplate) => boolean;
 }
 
 export interface SpecFromUrlResult {
@@ -42,8 +76,13 @@ export interface ImagePrinterApi {
   toUrl: (spec?: unknown) => string;
   specFromUrl: (url?: string) => SpecFromUrlResult;
   listTemplates: () => { comprehensive: string[] };
+  saveTemplate: (name: string, spec?: unknown) => Promise<SaveTemplateResult>;
   reset: () => Promise<ApplyResult>;
   help: () => string;
+}
+
+function saveFailure(name: string, errors: string[], warnings: string[] = []): SaveTemplateResult {
+  return { ok: false, name, errors, warnings };
 }
 
 /**
@@ -87,6 +126,58 @@ export function createImagePrinterApi(read: () => PageApiState): ImagePrinterApi
         .templates()
         .map((template) => template.name),
     }),
+    /**
+     * Save the page as a comprehensive template, so `spec.template` can name it
+     * and the controls list shows it after a reload.
+     *
+     * `spec` is optional: with one, this is "apply, then save", and a spec that
+     * fails or loses to a newer call saves nothing. Without one, the page as
+     * committed now is saved. A built-in name is refused, because a second
+     * template with one name would list twice and the built-in would be
+     * unreachable.
+     */
+    saveTemplate: async (name, spec) => {
+      const clean = typeof name === "string" ? name.trim() : "";
+      const refused = templateNameError(
+        clean,
+        read().builtInTemplates().map((template) => template.name),
+      );
+      if (refused) return saveFailure(clean, [refused]);
+
+      let warnings: string[] = [];
+      if (spec !== undefined) {
+        const applied = await read().apply(spec);
+        if (applied.superseded) {
+          return saveFailure(clean, ["spec: a newer apply call replaced this one"], applied.warnings);
+        }
+        if (!applied.ok) {
+          return saveFailure(clean, applied.errors, applied.warnings);
+        }
+        warnings = applied.warnings;
+      }
+
+      // Read again: the apply above wrote the page, and the page is what a
+      // caller asked to save.
+      const live = read();
+      const page = live.page();
+      const template = comprehensiveTemplateFrom(clean, page);
+      const cards = LAYOUT_SLOTS[page.layoutMode];
+      const replaced = live.saveTemplate(template);
+      return {
+        ok: true,
+        name: clean,
+        errors: [],
+        warnings,
+        saved: {
+          layoutMode: page.layoutMode,
+          canvasMargins: { ...page.canvasMargins },
+          cards: [...cards],
+          texts: cards.reduce((total, slot) => total + page.editorStates[slot].texts.length, 0),
+          qrCodes: cards.reduce((total, slot) => total + page.editorStates[slot].qrCodes.length, 0),
+          replaced,
+        },
+      };
+    },
     reset: () => read().apply({ reset: true }),
     help: () => {
       console.info(API_HELP);

@@ -335,6 +335,32 @@ function statesFromTemplate(template: ComprehensiveTemplate): EditorStates {
 export { statesFromTemplate };
 
 /**
+ * A page as a saved comprehensive template.
+ *
+ * One rule for "a page becomes a template", used by the controls button and by
+ * `imagePrinter.saveTemplate`, so the two paths cannot save different shapes.
+ * The picture is dropped, because a template never stores one, and every card
+ * is copied through `stateFromTemplate` so an edit of the live page cannot
+ * write back into the saved entry. `thumbnailDataUrl` is optional: a save made
+ * from the API has no canvas to draw into, and the controls list shows its
+ * "No Preview" placeholder for a template without one.
+ */
+export function comprehensiveTemplateFrom(
+  name: string,
+  page: CommittedPage,
+  extra: { thumbnailDataUrl?: string; createdAt?: string } = {},
+): ComprehensiveTemplate {
+  return {
+    name,
+    layoutMode: page.layoutMode,
+    canvasMargins: { ...page.canvasMargins },
+    editorStates: cardStatesFrom(page.editorStates, stateFromTemplate),
+    thumbnailDataUrl: extra.thumbnailDataUrl ?? "",
+    createdAt: extra.createdAt ?? new Date().toISOString(),
+  };
+}
+
+/**
  * Card states from a page saved to Drive.
  *
  * The same card check a template gets: a missing card or a card without

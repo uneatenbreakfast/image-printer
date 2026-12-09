@@ -46,6 +46,7 @@ function makeApp() {
     /** The layout each apply call saw when it started. */
     seen: [] as LayoutMode[],
     templates: [] as ComprehensiveTemplate[],
+    builtIn: [] as ComprehensiveTemplate[],
   };
 
   const impl: PageApiState = {
@@ -53,7 +54,23 @@ function makeApp() {
       // Read at call time, like App.tsx does, not from a render.
       const seen = page.read().layoutMode;
       state.seen.push(seen);
-      const value = spec as { template?: string } | null;
+      const value = spec as { template?: string; bad?: boolean } | null;
+      if (value?.bad) {
+        return {
+          ok: false,
+          nothingToApply: true,
+          errors: ["spec.bad: nope"],
+          warnings: [],
+          applied: {
+            layoutMode: page.read().layoutMode,
+            cards: [],
+            template: null,
+            images: 0,
+            texts: 0,
+            qrCodes: 0,
+          },
+        } satisfies ApplyResult;
+      }
       if (value?.template === "instax-3") {
         page.commit(
           {
@@ -69,8 +86,20 @@ function makeApp() {
       return result(page.read().layoutMode);
     }),
     get: () => ({ layoutMode: page.read().layoutMode }),
+    page: () => page.read(),
     href: () => "https://printer.test/app/?keep=1",
     templates: () => state.templates,
+    builtInTemplates: () => state.builtIn,
+    saveTemplate: (template: ComprehensiveTemplate) => {
+      const index = state.templates.findIndex((saved) => saved.name === template.name);
+      if (index > -1) {
+        state.templates = [...state.templates];
+        state.templates[index] = template;
+        return true;
+      }
+      state.templates = [template, ...state.templates];
+      return false;
+    },
   };
 
   return { state, page, read: () => impl };
@@ -156,5 +185,90 @@ describe("one cached imagePrinter handle", () => {
     await cached.reset();
 
     expect(app.read().apply).toHaveBeenCalledWith({ reset: true });
+  });
+});
+
+describe("imagePrinter.saveTemplate", () => {
+  it("saves the page as committed now, and the name can be named in a spec", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    const saved = await cached.saveTemplate("garage-sale");
+
+    expect(saved.ok).toBe(true);
+    expect(saved.name).toBe("garage-sale");
+    expect(saved.errors).toEqual([]);
+    expect(saved.saved).toEqual({
+      layoutMode: "current",
+      canvasMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+      cards: ["top-left"],
+      texts: 0,
+      qrCodes: 0,
+      replaced: false,
+    });
+    expect(cached.listTemplates()).toEqual({ comprehensive: ["garage-sale"] });
+  });
+
+  it("applies the spec first, then saves the page that call made", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    const saved = await cached.saveTemplate("instax-page", { template: "instax-3" });
+
+    expect(saved.ok).toBe(true);
+    expect(saved.saved?.layoutMode).toBe("4cards-portrait");
+    expect(saved.saved?.cards).toHaveLength(4);
+    expect(app.state.templates[0].layoutMode).toBe("4cards-portrait");
+  });
+
+  it("saves nothing when the spec is refused", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    const saved = await cached.saveTemplate("bad-page", { bad: true });
+
+    expect(saved.ok).toBe(false);
+    expect(saved.errors).toEqual(["spec.bad: nope"]);
+    expect(saved.saved).toBeUndefined();
+    expect(app.state.templates).toEqual([]);
+  });
+
+  it("replaces a template with the same name, so the list holds one entry", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    const first = await cached.saveTemplate("same-name");
+    const second = await cached.saveTemplate("same-name");
+
+    expect(first.saved?.replaced).toBe(false);
+    expect(second.saved?.replaced).toBe(true);
+    expect(app.state.templates.filter((t) => t.name === "same-name")).toHaveLength(1);
+  });
+
+  it("refuses a blank name and a built-in name", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    const blank = await cached.saveTemplate("   ");
+    expect(blank.ok).toBe(false);
+    expect(blank.errors[0]).toContain("name:");
+
+    app.state.builtIn = [instaxTemplate];
+    const shadow = await cached.saveTemplate("Instax-3");
+    expect(shadow.ok).toBe(false);
+    expect(shadow.errors[0]).toContain("built-in");
+
+    // Nothing was stored by either refused call.
+    expect(app.state.templates).toEqual([]);
+  });
+
+  it("trims the name it stores", async () => {
+    const app = makeApp();
+    const cached = createImagePrinterApi(app.read);
+
+    const saved = await cached.saveTemplate("  tidy  ");
+
+    expect(saved.name).toBe("tidy");
+    expect(app.state.templates[0].name).toBe("tidy");
   });
 });

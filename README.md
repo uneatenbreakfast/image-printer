@@ -34,6 +34,7 @@ await window.imagePrinter.apply({
 ```
 
 - `window.imagePrinter.apply(spec)` — apply a spec, returns `{ ok, errors, warnings, applied }`.
+- `window.imagePrinter.saveTemplate(name, spec?)` — save the page as a comprehensive template; with a spec, apply it first. Templates hold the layout, the margins, the card settings, the text and the QR codes, not the pictures.
 - `window.imagePrinter.get()` — read the current page as a spec.
 - `window.imagePrinter.toUrl(spec)` — link that opens the page ready to print. Refuses (throws) when the spec is too big for a link; use `http(s)` image URLs or apply the spec directly then, because a hosted `?specUrl=` file is capped at 1 MB.
 - `?page=<base64url JSON>` or `?specUrl=https://…/page.json` in the URL.

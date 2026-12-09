@@ -16,6 +16,7 @@ import {
 import {
   applyInSequence,
   applyToCommittedPage,
+  comprehensiveTemplateFrom,
   createApplySequence,
   createCommittedPage,
   knownLayout,
@@ -1260,5 +1261,62 @@ describe("a saved template or Drive file loaded by the app", () => {
     states["top-right"].texts.push({ ...TEXT, id: "second" });
     expect(states["top-left"].texts).toHaveLength(1);
     expect(states["top-left"].texts[0].id).toBe("one");
+  });
+});
+
+describe("comprehensiveTemplateFrom — a page as a saved template", () => {
+  function pageWithPicture() {
+    const store = createCommittedPage({
+      layoutMode: "4cards",
+      canvasMargins: { top: 3, bottom: 4, left: 5, right: 6 },
+      editorStates: {
+        "top-left": {
+          ...baseState,
+          imageDataUrl: DATA_URL,
+          texts: [{ ...TEXT }],
+          qrCodes: [{ id: "qr-one", x: 2, y: 3, dataUrl: DATA_URL, size: 40 }],
+        },
+        "top-right": { ...baseState, imageDataUrl: DATA_URL },
+        "bottom-left": { ...baseState },
+        "bottom-right": { ...baseState },
+      },
+    });
+    return store.read();
+  }
+
+  it("keeps the layout, the margins, the texts and the QR codes, and drops the pictures", () => {
+    const saved = comprehensiveTemplateFrom("my-page", pageWithPicture());
+
+    expect(saved.name).toBe("my-page");
+    expect(saved.layoutMode).toBe("4cards");
+    expect(saved.canvasMargins).toEqual({ top: 3, bottom: 4, left: 5, right: 6 });
+    expect(saved.editorStates["top-left"].texts).toHaveLength(1);
+    expect(saved.editorStates["top-left"].qrCodes).toHaveLength(1);
+    // A template never stores a picture, which is why the controls say so.
+    for (const slot of ["top-left", "top-right", "bottom-left", "bottom-right"] as const) {
+      expect(saved.editorStates[slot].imageDataUrl).toBeNull();
+    }
+    expect(saved.thumbnailDataUrl).toBe("");
+    expect(typeof saved.createdAt).toBe("string");
+  });
+
+  it("can carry a thumbnail, for the controls of a save made by hand", () => {
+    const saved = comprehensiveTemplateFrom("thumb", pageWithPicture(), {
+      thumbnailDataUrl: DATA_URL,
+      createdAt: "2026-01-02T03:04:05.000Z",
+    });
+    expect(saved.thumbnailDataUrl).toBe(DATA_URL);
+    expect(saved.createdAt).toBe("2026-01-02T03:04:05.000Z");
+  });
+
+  it("copies the cards, so an edit of the live page cannot rewrite the saved template", () => {
+    const page = pageWithPicture();
+    const saved = comprehensiveTemplateFrom("snapshot", page);
+
+    page.editorStates["top-left"].texts.push({ ...TEXT, id: "second" });
+    page.canvasMargins.top = 99;
+
+    expect(saved.editorStates["top-left"].texts).toHaveLength(1);
+    expect(saved.canvasMargins.top).toBe(3);
   });
 });

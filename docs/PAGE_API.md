@@ -153,12 +153,76 @@ fail. The same happens when a host never answers (the download is dropped after
 | Call | Result |
 | --- | --- |
 | `imagePrinter.apply(spec)` / `imagePrinter.set(spec)` | Applies the spec. Takes an object or a JSON string. Returns a `Promise` of the result above. |
+| `imagePrinter.saveTemplate(name, spec?)` | Saves the page as a comprehensive template, so `spec.template` can name it and the controls list shows it after a reload. With a spec: apply it, then save the page it made. Returns a `Promise` of `{ ok, name, errors, warnings, saved }`. |
 | `imagePrinter.get()` | The current page as a spec. Change it, then apply it back. |
 | `imagePrinter.toUrl(spec?)` | Link that opens the app with that spec. Uses the current page when no spec is given. Throws when the spec is too big for a link; see Limits. |
 | `imagePrinter.specFromUrl(url?)` | Reads a spec out of a `?page=` link. |
 | `imagePrinter.listTemplates()` | `{ comprehensive: [...] }` — the only names `template` accepts. A saved single-card template is not a page template. |
 | `imagePrinter.reset()` | Clears the page. |
 | `imagePrinter.help()` | Prints a short version of this contract. |
+
+## Save a page as a template
+
+`saveTemplate` writes the page into the same saved-template list the controls
+use, so a later spec can name it and the list shows it after a reload.
+
+```js
+// Build the page and keep it in one call.
+await imagePrinter.saveTemplate("garage-sale", {
+  layoutMode: "4cards-portrait",
+  images: ["https://example.com/a.jpg"],
+  editors: { "top-left": { texts: [{ text: "Garage sale" }] } },
+});
+
+// Or save the page as it is on screen now.
+await imagePrinter.saveTemplate("what-i-see");
+```
+
+The answer:
+
+```json
+{
+  "ok": true,
+  "name": "garage-sale",
+  "errors": [],
+  "warnings": [],
+  "saved": {
+    "layoutMode": "4cards-portrait",
+    "canvasMargins": { "top": 0, "bottom": 0, "left": 0, "right": 0 },
+    "cards": ["top-left", "top-right", "bottom-left", "bottom-right"],
+    "texts": 1,
+    "qrCodes": 0,
+    "replaced": false
+  }
+}
+```
+
+What a saved template holds:
+
+| Holds | Does not hold |
+| --- | --- |
+| Layout, canvas margins, card settings, texts, QR codes, `createdAt` | Pictures |
+
+A template never stores a picture, so loading one asks for the images again.
+Apply `images[]` with `template: "<name>"` to print the same page.
+
+Rules:
+
+- A blank name is refused: `name: a template name is required`.
+- A name over 80 characters is refused.
+- A name a built-in template already uses is refused, case-insensitively:
+  `name: "instax-3" is a built-in template`. Two templates with one name would
+  list twice and the built-in would be unreachable.
+- The name is trimmed before it is stored.
+- A spec that fails, or that loses to a newer `apply`, saves nothing and returns
+  that spec's `errors`.
+- Saving a name that already exists replaces it, and `saved.replaced` is `true`.
+- The controls list and the API share one store (`localStorage` key
+  `imagePrinterComprehensiveTemplates`), so a save by hand and a save by a model
+  cannot disagree.
+- A save from the API has no preview picture, because it has no canvas to draw
+  into; the controls show their "No Preview" placeholder for it. The "Save
+  Everything" button still draws one.
 
 ## Errors
 

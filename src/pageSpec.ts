@@ -827,6 +827,31 @@ export interface SpecUrlResult {
   error?: string;
 }
 
+/** The longest name a saved page template may take. */
+export const MAX_TEMPLATE_NAME_LENGTH = 80;
+
+/**
+ * Why a template name cannot be saved, or `undefined` when it can.
+ *
+ * One rule for the controls button and for `imagePrinter.saveTemplate`. A save
+ * must not shadow a built-in name: the template list would show the name twice,
+ * and the built-in would become unreachable.
+ */
+export function templateNameError(
+  name: unknown,
+  builtInNames: readonly string[],
+): string | undefined {
+  const clean = typeof name === "string" ? name.trim() : "";
+  if (!clean) return "name: a template name is required";
+  if (clean.length > MAX_TEMPLATE_NAME_LENGTH) {
+    return `name: must be ${MAX_TEMPLATE_NAME_LENGTH} characters or fewer`;
+  }
+  if (builtInNames.some((builtIn) => builtIn.toLowerCase() === clean.toLowerCase())) {
+    return `name: "${clean}" is a built-in template`;
+  }
+  return undefined;
+}
+
 /** Build a `?page=` link, or explain why the spec is too big for one. */
 export function buildSpecUrl(baseHref: string, spec: unknown): SpecUrlResult {
   const base = baseHref.split("?")[0].split("#")[0];
@@ -848,6 +873,10 @@ export const API_HELP = `window.imagePrinter — set the page from JSON.
 
   await imagePrinter.apply(spec)   apply a page spec; returns {ok, errors, warnings, applied}
   imagePrinter.get()               current page as a spec (cards the layout shows)
+  await imagePrinter.saveTemplate(name, spec?)
+                                   save the page as a comprehensive template;
+                                   with a spec: apply it, then save. Returns
+                                   {ok, name, errors, warnings, saved}
   imagePrinter.toUrl(spec?)        link (?page=<base64url>); throws when the spec is too big
   imagePrinter.specFromUrl(url?)   read a spec out of a link
   imagePrinter.listTemplates()     comprehensive template names usable in spec.template
@@ -865,6 +894,9 @@ layoutMode: current (1 card) | 2x3 (2 cards) | 4cards (4) | 4cards-portrait (4).
 template sets layout and card settings first, so images[] fill the template's
 cards; layoutMode overrides it. Images fill cards in reading order. texts and
 qrCodes replace that card's list.
+A saved template holds the layout, the margins, the card settings, the texts
+and the QR codes. It does not hold the pictures: re-apply images[] to print the
+page again. A built-in template name is refused, so a save cannot shadow one.
 Ranges (LIMITS in src/types.ts, the same numbers as the controls):
 scale ${LIMITS.scale.min}–${LIMITS.scale.max}, rotation ${LIMITS.rotation.min}–${LIMITS.rotation.max},
 contrast ${LIMITS.contrast.min}–${LIMITS.contrast.max}, brightness ${LIMITS.brightness.min}–${LIMITS.brightness.max},

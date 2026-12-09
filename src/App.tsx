@@ -22,10 +22,12 @@ import {
   API_HELP,
   buildSpecUrl as buildSpecLink,
   stateToPageSpec,
+  templateNameError,
   type ApplyResult,
 } from "./pageSpec";
 import {
   applyToCommittedPage,
+  comprehensiveTemplateFrom,
   createApplySequence,
   createCommittedPage,
   savedPageSettings,
@@ -718,41 +720,49 @@ setActiveState(prev => ({
   );
 
   // Comprehensive template handlers
+  /**
+   * Store one saved template. The controls button and `imagePrinter.saveTemplate`
+   * both land here, so the list and its localStorage copy have one writer.
+   * Returns true when it replaced a template with the same name.
+   */
+  const storeComprehensiveTemplate = useCallback(
+    (template: ComprehensiveTemplate): boolean => {
+      const replaced = userComprehensiveTemplates.some((t) => t.name === template.name);
+      setUserComprehensiveTemplates((prev) => {
+        const existingIndex = prev.findIndex((t) => t.name === template.name);
+        if (existingIndex > -1) {
+          const updated = [...prev];
+          updated[existingIndex] = template;
+          return updated;
+        }
+        return [template, ...prev];
+      });
+      return replaced;
+    },
+    [userComprehensiveTemplates, setUserComprehensiveTemplates],
+  );
+
   const saveComprehensiveTemplate = useCallback(async (name: string) => {
-    if (!name) {
-      alert("Template name cannot be empty.");
+    const clean = name.trim();
+    // One name rule for this button and the page API: no blank name, no name
+    // that would shadow a built-in template.
+    const refused = templateNameError(
+      clean,
+      defaultComprehensiveTemplates.map((template) => template.name),
+    );
+    if (refused) {
+      alert(refused.replace(/^name: /, ""));
       return;
     }
-    
-    // Generate thumbnail from top-left editor or current active editor
-    const thumbnailDataUrl = await generateThumbnail(editorStates["top-left"]);
-    
-    // Strip out imageDataUrl to reduce size (images must be re-uploaded when loading)
-    const editorStatesWithoutImages: Record<string, EditorState> = {};
-    (Object.keys(editorStates) as Array<keyof typeof editorStates>).forEach((key) => {
-      const { imageDataUrl, ...rest } = editorStates[key];
-      editorStatesWithoutImages[key] = rest as EditorState;
-    });
-    
-    const newTemplate: ComprehensiveTemplate = {
-      name,
-      layoutMode,
-      canvasMargins,
-      editorStates: editorStatesWithoutImages as Record<"top-left" | "top-right" | "bottom-left" | "bottom-right", EditorState>,
-      thumbnailDataUrl,
-      createdAt: new Date().toISOString(),
-    };
-    
-    setUserComprehensiveTemplates((prev) => {
-      const existingIndex = prev.findIndex((t) => t.name === name);
-      if (existingIndex > -1) {
-        const updated = [...prev];
-        updated[existingIndex] = newTemplate;
-        return updated;
-      }
-      return [newTemplate, ...prev];
-    });
-  }, [layoutMode, canvasMargins, editorStates, setUserComprehensiveTemplates, generateThumbnail]);
+
+    // Build the thumbnail from the page as committed, and save the same page, so
+    // the preview and the saved settings cannot describe different pages.
+    const page = committedPage.current!.read();
+    const thumbnailDataUrl = await generateThumbnail(page.editorStates["top-left"]);
+    storeComprehensiveTemplate(
+      comprehensiveTemplateFrom(clean, page, { thumbnailDataUrl }),
+    );
+  }, [generateThumbnail, storeComprehensiveTemplate]);
 
   const loadComprehensiveTemplate = useCallback((template: ComprehensiveTemplate) => {
     // A stored template is never validated: an older build, a hand-edited
@@ -1071,10 +1081,18 @@ setActiveState(prev => ({
     (): PageApiState => ({
       apply: applyPageSpec,
       get: currentSpec,
+      page: () => committedPage.current!.read(),
       href: () => window.location.href,
       templates: () => comprehensiveTemplates,
+      builtInTemplates: () => defaultComprehensiveTemplates,
+      saveTemplate: storeComprehensiveTemplate,
     }),
-    [applyPageSpec, comprehensiveTemplates, currentSpec],
+    [
+      applyPageSpec,
+      comprehensiveTemplates,
+      currentSpec,
+      storeComprehensiveTemplate,
+    ],
   );
   const latestApiState = useRef(readPageApiState);
   latestApiState.current = readPageApiState;
