@@ -1,22 +1,26 @@
 /**
- * The three wiring steps `App` runs once, as functions a test can call.
+ * The wiring steps `App` runs, as functions a test can call.
  *
- * Each step was a `useEffect` body, so nothing could exercise it: a refactor
- * that dropped the `window.imagePrinter` install, or that stopped syncing the
- * committed-page store from React state, would leave every other test green and
- * only a browser check would notice. The rules live here now, with the App
- * effect reduced to a call.
+ * Each step was a `useEffect` body or a closure in the render, so nothing could
+ * exercise it: a refactor that dropped the `window.imagePrinter` install, or
+ * that stopped syncing the committed-page store from React state, would leave
+ * every other test green and only a browser check would notice. The rules live
+ * here now, with the App effect reduced to a call.
  *
  * - `installImagePrinter` publishes the handle and returns its cleanup.
  * - `bootstrapFromSearch` reads the share link, applies it, and reports every
  *   failure as a notice. It never rejects, so a broken link is always visible.
  * - `syncCommittedPage` adopts page state that came from a user edit, a
  *   template load or a Drive load.
+ * - `templateApiState` is the API's view of the saved templates: it reads the
+ *   template store and writes through it, so a save is visible in that tick.
  */
 
 import type { ApplyResult } from "./pageSpec";
+import type { PageApiState } from "./pageApi";
 import type { CommittedPage, CommittedPageStore } from "./pageSpecApply";
 import type { RemoteSpecOptions } from "./remoteSpec";
+import type { TemplateStore } from "./templateStore";
 import type { CanvasMargins, EditorStates, LayoutMode, Slot } from "./types";
 import {
   applyBootstrappedSpec,
@@ -100,6 +104,28 @@ export function syncCommittedPage(
   page: CommittedPage,
 ): void {
   store?.sync(page);
+}
+
+/**
+ * The page API's view of the saved templates.
+ *
+ * The list is read from the store on every call, and `saveTemplate` writes that
+ * store before React state. A save followed by `listTemplates()` or by
+ * `apply({ template: name })` in the same tick therefore sees the new name; a
+ * read of the render closure did not, and answered `template "<name>": not
+ * found` until a paint.
+ *
+ * One function for the app and for the tests, so a test cannot stand in a live
+ * array that the real app never had.
+ */
+export function templateApiState(
+  store: TemplateStore,
+): Pick<PageApiState, "templates" | "builtInTemplates" | "saveTemplate"> {
+  return {
+    templates: () => store.read(),
+    builtInTemplates: () => store.builtIn(),
+    saveTemplate: (template) => store.save(template),
+  };
 }
 
 /** The React setters a page commit writes through. */

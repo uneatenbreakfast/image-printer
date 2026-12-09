@@ -897,6 +897,8 @@ qrCodes replace that card's list.
 A saved template holds the layout, the margins, the card settings, the texts
 and the QR codes. It does not hold the pictures: re-apply images[] to print the
 page again. A built-in template name is refused, so a save cannot shadow one.
+A saved name is usable at once: listTemplates() and spec.template see it in the
+same tick, with no render between the calls.
 Ranges (LIMITS in src/types.ts, the same numbers as the controls):
 scale ${LIMITS.scale.min}–${LIMITS.scale.max}, rotation ${LIMITS.rotation.min}–${LIMITS.rotation.max},
 contrast ${LIMITS.contrast.min}–${LIMITS.contrast.max}, brightness ${LIMITS.brightness.min}–${LIMITS.brightness.max},

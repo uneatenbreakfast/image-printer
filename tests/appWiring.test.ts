@@ -4,7 +4,9 @@ import {
   commitPageToApp,
   installImagePrinter,
   syncCommittedPage,
+  templateApiState,
 } from "../src/appWiring";
+import { createTemplateStore } from "../src/templateStore";
 import { encodeSpecParam, type ApplyResult } from "../src/pageSpec";
 import { applyToCommittedPage, createApplySequence, createCommittedPage } from "../src/pageSpecApply";
 import { INITIAL_EDITOR_STATE } from "../src/types";
@@ -318,5 +320,42 @@ describe("syncCommittedPage", () => {
         editorStates: initialStates(),
       }),
     ).not.toThrow();
+  });
+});
+
+describe("templateApiState", () => {
+  const saved = {
+    name: "garage-sale",
+    layoutMode: "2x3",
+    canvasMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+    editorStates: initialStates(),
+    createdAt: "2024-05-01T00:00:00.000Z",
+  } as const;
+
+  it("lists a save at once, with no render in between", () => {
+    const store = createTemplateStore([]);
+    const api = templateApiState(store);
+
+    expect(api.templates()).toEqual([]);
+
+    api.saveTemplate({ ...saved });
+
+    expect(api.templates().map((template) => template.name)).toEqual(["garage-sale"]);
+  });
+
+  it("reports the replacement the store made, not a flag from an earlier render", () => {
+    const store = createTemplateStore([]);
+    const api = templateApiState(store);
+
+    expect(api.saveTemplate({ ...saved })).toBe(false);
+    expect(api.saveTemplate({ ...saved })).toBe(true);
+  });
+
+  it("keeps the built-in templates off the saved list, so a save cannot shadow one", () => {
+    const store = createTemplateStore([{ ...saved, name: "instax-3" }]);
+    const api = templateApiState(store);
+
+    expect(api.builtInTemplates().map((template) => template.name)).toEqual(["instax-3"]);
+    expect(store.userTemplates()).toEqual([]);
   });
 });

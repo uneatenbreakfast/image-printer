@@ -217,9 +217,14 @@ Rules:
 - A spec that fails, or that loses to a newer `apply`, saves nothing and returns
   that spec's `errors`.
 - Saving a name that already exists replaces it, and `saved.replaced` is `true`.
-- The controls list and the API share one store (`localStorage` key
-  `imagePrinterComprehensiveTemplates`), so a save by hand and a save by a model
-  cannot disagree.
+- The controls list and the API share one store (`src/templateStore.ts`, saved
+  in `localStorage` under `imagePrinterComprehensiveTemplates`), so a save by
+  hand and a save by a model cannot disagree. The store is written before React
+  state, so a save is visible in the same tick: `await
+  imagePrinter.saveTemplate("garage-sale")` then `listTemplates()` or
+  `apply({ template: "garage-sale" })` works with no paint between the calls.
+  A read of the rendered list answered `template "garage-sale": not found` until
+  the next render.
 - A save from the API has no preview picture, because it has no canvas to draw
   into; the controls show their "No Preview" placeholder for it. The "Save
   Everything" button still draws one.
@@ -358,3 +363,9 @@ supersede warning once, in that sentence.
   four pictures onto the template's four cards. `get()` and `toUrl()` right
   after an apply also see the page that apply wrote, so a link is built from the
   new page, not the previous one.
+- The saved templates are read from their own store (`src/templateStore.ts`) for
+  the same reason, and `saveTemplate` writes it before React state. So
+  `await p.saveTemplate("garage-sale")` then `p.listTemplates()` or
+  `p.apply({template: "garage-sale"})` in the same tick sees the name. The
+  controls list reads that store too, so the list on screen and the list the API
+  answers with are one list.

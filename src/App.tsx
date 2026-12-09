@@ -43,8 +43,10 @@ import {
   commitPageToApp,
   installImagePrinter,
   syncCommittedPage,
+  templateApiState,
 } from "./appWiring";
 import SpecPanel from "./components/SpecPanel";
+import { createTemplateStore, type TemplateStore } from "./templateStore";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
 const PRINT_ASPECT_RATIO_HEIGHT = 400;
@@ -74,6 +76,23 @@ const initialEditorState: EditorState = INITIAL_EDITOR_STATE;
 
 const defaultTemplates: Template[] = (JSON.parse(imagePrinterTemplatesDefault) as Template[]).map((t) => ({ ...t, isDefault: true }));
 const defaultComprehensiveTemplates: ComprehensiveTemplate[] = (JSON.parse(imagePrinterComprehensiveTemplatesDefaults) as ComprehensiveTemplate[]).map((t) => ({ ...t, isDefault: true }));
+
+/**
+ * The comprehensive templates saved in this browser.
+ *
+ * A stored entry is not validated here: `templatePageSettings` and
+ * `statesFromTemplate` check it when it reaches the page, so a damaged entry
+ * cannot write `undefined` into the layout or the margins.
+ */
+function storedComprehensiveTemplates(): ComprehensiveTemplate[] {
+  try {
+    const saved = localStorage.getItem("imagePrinterComprehensiveTemplates");
+    return saved ? (JSON.parse(saved) as ComprehensiveTemplate[]) : [];
+  } catch (error) {
+    console.error("Failed to parse comprehensive templates:", error);
+    return [];
+  }
+}
 
 // Drive API client lives in ./drive (pure static, WebCrypto-signed JWT)
 
@@ -175,29 +194,38 @@ function App() {
     }
   }, [userTemplates]);
 
-  // Comprehensive templates state with localStorage persistence
-  const [userComprehensiveTemplates, setUserComprehensiveTemplates] = useState<ComprehensiveTemplate[]>(() => {
-    try {
-      const saved = localStorage.getItem("imagePrinterComprehensiveTemplates");
-      return saved ? JSON.parse(saved) : [];
-    } catch (error) {
-      console.error("Failed to parse comprehensive templates:", error);
-      return [];
-    }
-  });
+  // Comprehensive templates, in a store the page API can read at call time.
+  //
+  // A save used to write React state only, so a read in the same tick — the
+  // API's list, or an apply that names the template just saved — still saw the
+  // list from the last render and answered `template "<name>": not found` until
+  // a paint. The store is written first, so one tick sees its own save. The
+  // store's `onChange` is the one place the list is saved to `localStorage` and
+  // the one place React is asked to draw it, so the button and the API cannot
+  // persist different lists.
+  const [, setTemplateVersion] = useState(0);
+  const templateStore = useRef<TemplateStore | null>(null);
+  if (!templateStore.current) {
+    templateStore.current = createTemplateStore(
+      defaultComprehensiveTemplates,
+      storedComprehensiveTemplates(),
+      (userTemplates) => {
+        try {
+          localStorage.setItem(
+            "imagePrinterComprehensiveTemplates",
+            JSON.stringify(userTemplates),
+          );
+        } catch (error) {
+          console.error("Failed to save comprehensive templates:", error);
+        }
+        setTemplateVersion((version) => version + 1);
+      },
+    );
+  }
 
-  const comprehensiveTemplates = useMemo(() => {
-    return [...userComprehensiveTemplates, ...defaultComprehensiveTemplates];
-  }, [userComprehensiveTemplates]);
-
-  // Save comprehensive templates to localStorage
-  React.useEffect(() => {
-    try {
-      localStorage.setItem("imagePrinterComprehensiveTemplates", JSON.stringify(userComprehensiveTemplates));
-    } catch (error) {
-      console.error("Failed to save comprehensive templates:", error);
-    }
-  }, [userComprehensiveTemplates]);
+  // The controls list, read from the store rather than composed a second time
+  // here: one rule for both readers.
+  const comprehensiveTemplates = templateStore.current.read();
 
   // Update combined canvas dimensions when layout mode changes
   React.useEffect(() => {
@@ -724,22 +752,16 @@ setActiveState(prev => ({
    * Store one saved template. The controls button and `imagePrinter.saveTemplate`
    * both land here, so the list and its localStorage copy have one writer.
    * Returns true when it replaced a template with the same name.
+   *
+   * The store is written before React state, so a caller that saves and then
+   * reads in the same tick — `listTemplates()`, or `apply({template})` — sees
+   * the name without waiting for a paint. The store's `onChange` saves the list
+   * and redraws it, so this cannot persist one list and show another.
    */
   const storeComprehensiveTemplate = useCallback(
-    (template: ComprehensiveTemplate): boolean => {
-      const replaced = userComprehensiveTemplates.some((t) => t.name === template.name);
-      setUserComprehensiveTemplates((prev) => {
-        const existingIndex = prev.findIndex((t) => t.name === template.name);
-        if (existingIndex > -1) {
-          const updated = [...prev];
-          updated[existingIndex] = template;
-          return updated;
-        }
-        return [template, ...prev];
-      });
-      return replaced;
-    },
-    [userComprehensiveTemplates, setUserComprehensiveTemplates],
+    (template: ComprehensiveTemplate): boolean =>
+      templateStore.current!.save(template),
+    [],
   );
 
   const saveComprehensiveTemplate = useCallback(async (name: string) => {
@@ -803,9 +825,11 @@ setActiveState(prev => ({
     }
 
     if (window.confirm(`Delete comprehensive template "${name}"?`)) {
-      setUserComprehensiveTemplates((prev) => prev.filter((t) => t.name !== name));
+      // Through the store, so the list the API reads, the list on screen and
+      // the list in localStorage lose the template in the same tick.
+      templateStore.current!.remove(name);
     }
-  }, [setUserComprehensiveTemplates]);
+  }, []);
 
   // High-resolution print preparation
   const preparePrintContent = useCallback(async () => {
@@ -1027,7 +1051,9 @@ setActiveState(prev => ({
         applySequence.current,
         input,
         {
-          templates: comprehensiveTemplates,
+          // Read at call time, so a template saved in this tick can be named.
+          // The render closure missed a save that had not been painted yet.
+          templates: templateStore.current!.read(),
           initialEditorState,
           inlineImage: (source, warnings) =>
             inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
@@ -1056,7 +1082,7 @@ setActiveState(prev => ({
       console.info("[imagePrinter] apply", result);
       return result;
     },
-    [comprehensiveTemplates],
+    [],
   );
 
   const currentSpec = useCallback(
@@ -1083,16 +1109,10 @@ setActiveState(prev => ({
       get: currentSpec,
       page: () => committedPage.current!.read(),
       href: () => window.location.href,
-      templates: () => comprehensiveTemplates,
-      builtInTemplates: () => defaultComprehensiveTemplates,
-      saveTemplate: storeComprehensiveTemplate,
+      // The templates come from the store, so a save is visible in that tick.
+      ...templateApiState(templateStore.current!),
     }),
-    [
-      applyPageSpec,
-      comprehensiveTemplates,
-      currentSpec,
-      storeComprehensiveTemplate,
-    ],
+    [applyPageSpec, currentSpec],
   );
   const latestApiState = useRef(readPageApiState);
   latestApiState.current = readPageApiState;
