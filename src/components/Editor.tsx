@@ -3,25 +3,7 @@ import Konva from 'konva';
 import { Stage, Layer, Image as KonvaImage, Rect, Text, Group } from 'react-konva';
 import type { SceneContext } from 'konva/lib/Context';
 import useImage from 'use-image';
-
-interface TextElement {
-  id: string;
-  x: number;
-  y: number;
-  content: string;
-  fontSize: number;
-  fontFamily: string;
-  fill: string;
-  fontStyle?: string;
-}
-
-interface QrCodeElement {
-  id: string;
-  x: number;
-  y: number;
-  dataUrl: string;
-  size: number;
-}
+import type { QrCodeElement, TextElement } from '../types';
 
 interface EditorProps {
   imageDataUrl: string | null;

@@ -1,5 +1,5 @@
 import Konva from "konva";
-import React, { useState, useRef, useCallback, useMemo, useLayoutEffect } from "react";
+import React, { useState, useRef, useCallback, useEffect, useMemo, useLayoutEffect } from "react";
 import { useReactToPrint } from "react-to-print";
 import "./App.css";
 import Editor from "./components/Editor";
@@ -10,103 +10,89 @@ import {
   imagePrinterComprehensiveTemplatesDefaults
 } from "./defaultTemplates";
 import { driveReadSlot, driveWriteSlot, driveListSlots } from "./drive";
+import {
+  INITIAL_EDITOR_STATE,
+  type ComprehensiveTemplate,
+  type EditorState,
+  type QrCodeElement,
+  type Template,
+  type TextElement,
+} from "./types";
+import {
+  API_HELP,
+  buildSpecUrl as buildSpecLink,
+  stateToPageSpec,
+  templateNameError,
+  type ApplyResult,
+} from "./pageSpec";
+import {
+  applyToCommittedPage,
+  comprehensiveTemplateFrom,
+  createApplySequence,
+  createCommittedPage,
+  savedPageSettings,
+  statesFromSaved,
+  statesFromTemplate,
+  templatePageSettings,
+  type CommittedPageStore,
+} from "./pageSpecApply";
+import { createImagePrinterApi, type ImagePrinterApi, type PageApiState } from "./pageApi";
+import { inlineImageAsDataUrl } from "./inlineImage";
+import {
+  bootstrapFromSearch,
+  commitPageToApp,
+  installImagePrinter,
+  syncCommittedPage,
+  templateApiState,
+} from "./appWiring";
+import SpecPanel from "./components/SpecPanel";
+import { createTemplateStore, type TemplateStore } from "./templateStore";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
 const PRINT_ASPECT_RATIO_HEIGHT = 400;
 const PRINT_PORTRAIT_WIDTH = 400;
 const PRINT_PORTRAIT_HEIGHT = 600;
 
-interface TextElement {
-  id: string;
-  x: number;
-  y: number;
-  content: string;
-  fontSize: number;
-  fontFamily: string;
-  fill: string;
-  fontStyle?: string; // 'bold', 'italic', etc.
+/** Size the "Add QR code" button gives a new code. */
+const QR_DEFAULT_SIZE = 100;
+
+/**
+ * The one QR encoder.
+ *
+ * Both the "Add QR code" button and the page API use it, so the correction
+ * level cannot drift between the two paths. The raster is generated at the
+ * requested size: the canvas draws the picture at `size`, and a 100 px bitmap
+ * stretched to 300 px or more can fail to scan.
+ */
+const encodeQr = (content: string, size: number = QR_DEFAULT_SIZE) =>
+  QRCode.toDataURL(content, { errorCorrectionLevel: "H", width: size });
+
+/**
+ * The one card state a fresh page uses. It lives in `types.ts` because
+ * `statesFromTemplate` needs the same fallback for a template that is missing a
+ * card.
+ */
+const initialEditorState: EditorState = INITIAL_EDITOR_STATE;
+
+const defaultTemplates: Template[] = (JSON.parse(imagePrinterTemplatesDefault) as Template[]).map((t) => ({ ...t, isDefault: true }));
+const defaultComprehensiveTemplates: ComprehensiveTemplate[] = (JSON.parse(imagePrinterComprehensiveTemplatesDefaults) as ComprehensiveTemplate[]).map((t) => ({ ...t, isDefault: true }));
+
+/**
+ * The comprehensive templates saved in this browser.
+ *
+ * A stored entry is not validated here: `templatePageSettings` and
+ * `statesFromTemplate` check it when it reaches the page, so a damaged entry
+ * cannot write `undefined` into the layout or the margins.
+ */
+function storedComprehensiveTemplates(): ComprehensiveTemplate[] {
+  try {
+    const saved = localStorage.getItem("imagePrinterComprehensiveTemplates");
+    return saved ? (JSON.parse(saved) as ComprehensiveTemplate[]) : [];
+  } catch (error) {
+    console.error("Failed to parse comprehensive templates:", error);
+    return [];
+  }
 }
-
-interface QrCodeElement {
-  id: string;
-  x: number;
-  y: number;
-  dataUrl: string; // The generated QR code image Data URL
-  size: number; // Size of the QR code on canvas
-}
-
-interface EditorState {
-  imageDataUrl: string | null;
-  borderColor: string;
-  borderThicknessTop: number;
-  borderThicknessBottom: number;
-  borderThicknessLeft: number;
-  borderThicknessRight: number;
-  cornerRadius: number;
-  texts: TextElement[];
-  qrCodes: QrCodeElement[]; // New property for QR codes
-  scale: number;
-  rotation: number;
-  contrast: number; // -100 to 100 (Konva Contrast filter)
-  brightness: number; // -1 to 1 (Konva Brighten filter)
-  // Default text properties for new text elements
-  defaultTextContent: string;
-  defaultTextFontSize: number;
-  defaultTextColor: string;
-}
-
-const initialEditorState: EditorState = {
-  imageDataUrl: null,
-  borderColor: "#000000",
-  borderThicknessTop: 0,
-  borderThicknessBottom: 0,
-  borderThicknessLeft: 0,
-  borderThicknessRight: 0,
-  cornerRadius: 0,
-  texts: [],
-  qrCodes: [], // Initialize qrCodes
-  scale: 1,
-  rotation: 0,
-  contrast: 0,
-  brightness: 0,
-  defaultTextContent: "New Text",
-  defaultTextFontSize: 20,
-  defaultTextColor: "#FF0000",
-};
-
-// Interface for saved templates
-interface Template {
-  name: string;
-  // All properties from EditorState except imageDataUrl, scale, and rotation
-  borderColor: string;
-  borderThicknessTop: number;
-  borderThicknessBottom: number;
-  borderThicknessLeft: number;
-  borderThicknessRight: number;
-  cornerRadius: number;
-  contrast: number;
-  brightness: number;
-  defaultTextContent: string;
-  defaultTextFontSize: number;
-  defaultTextColor: string;
-  texts: TextElement[]; // Now saving text elements
-  thumbnailDataUrl?: string; // New optional property for thumbnail
-  isDefault?: boolean;
-}
-
-// Interface for comprehensive templates that save EVERYTHING
-interface ComprehensiveTemplate {
-  name: string;
-  layoutMode: "current" | "2x3" | "4cards" | "4cards-portrait";
-  canvasMargins: { top: number; bottom: number; left: number; right: number };
-  editorStates: Record<"top-left" | "top-right" | "bottom-left" | "bottom-right", EditorState>;
-  thumbnailDataUrl?: string;
-  createdAt: string;
-  isDefault?: boolean;
-}
-
-const defaultTemplates: Template[] = JSON.parse(imagePrinterTemplatesDefault).map((t: any) => ({ ...t, isDefault: true }));
-const defaultComprehensiveTemplates: ComprehensiveTemplate[] = JSON.parse(imagePrinterComprehensiveTemplatesDefaults).map((t: any) => ({ ...t, isDefault: true }));
 
 // Drive API client lives in ./drive (pure static, WebCrypto-signed JWT)
 
@@ -127,6 +113,11 @@ function App() {
   });
 
   const [driveStatus, setDriveStatus] = useState<"idle" | "saving" | "loading" | "error">("idle");
+
+  // One notice for a page-spec link that did not load. The spec panel opens
+  // with this message, so a broken `?page=` value or a dead `?specUrl=` host is
+  // visible to the person who opened the link, not only in the console.
+  const [specNotice, setSpecNotice] = useState<string | null>(null);
 
   // Browser fullscreen state + toggle
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -157,6 +148,29 @@ function App() {
     "bottom-right": initialEditorState,
   });
 
+  // The page the last commit wrote, readable before React renders.
+  //
+  // The page API reads this store, not `layoutMode`/`editorStates`, so a second
+  // `await apply(...)` in the same tick acts on the page the first call built.
+  // Reading the render closure made the second call map its pictures onto the
+  // old layout and commit the page back to one card.
+  const committedPage = useRef<CommittedPageStore | null>(null);
+  if (!committedPage.current) {
+    committedPage.current = createCommittedPage({
+      layoutMode,
+      canvasMargins,
+      editorStates,
+    });
+  }
+
+  // A user edit, a Drive load and a template load all write React state
+  // directly. Adopt that state, so the store is always the page on screen.
+  // A layout effect, not an effect: it runs before the paint, so an apply that
+  // resolves at the same time still merges against the edit the user just made.
+  useLayoutEffect(() => {
+    syncCommittedPage(committedPage.current, { layoutMode, canvasMargins, editorStates });
+  }, [canvasMargins, editorStates, layoutMode]);
+
   const [userTemplates, setUserTemplates] = useState<Template[]>(() => {
     try {
       const saved = localStorage.getItem("imagePrinterTemplates");
@@ -180,29 +194,38 @@ function App() {
     }
   }, [userTemplates]);
 
-  // Comprehensive templates state with localStorage persistence
-  const [userComprehensiveTemplates, setUserComprehensiveTemplates] = useState<ComprehensiveTemplate[]>(() => {
-    try {
-      const saved = localStorage.getItem("imagePrinterComprehensiveTemplates");
-      return saved ? JSON.parse(saved) : [];
-    } catch (error) {
-      console.error("Failed to parse comprehensive templates:", error);
-      return [];
-    }
-  });
+  // Comprehensive templates, in a store the page API can read at call time.
+  //
+  // A save used to write React state only, so a read in the same tick — the
+  // API's list, or an apply that names the template just saved — still saw the
+  // list from the last render and answered `template "<name>": not found` until
+  // a paint. The store is written first, so one tick sees its own save. The
+  // store's `onChange` is the one place the list is saved to `localStorage` and
+  // the one place React is asked to draw it, so the button and the API cannot
+  // persist different lists.
+  const [, setTemplateVersion] = useState(0);
+  const templateStore = useRef<TemplateStore | null>(null);
+  if (!templateStore.current) {
+    templateStore.current = createTemplateStore(
+      defaultComprehensiveTemplates,
+      storedComprehensiveTemplates(),
+      (userTemplates) => {
+        try {
+          localStorage.setItem(
+            "imagePrinterComprehensiveTemplates",
+            JSON.stringify(userTemplates),
+          );
+        } catch (error) {
+          console.error("Failed to save comprehensive templates:", error);
+        }
+        setTemplateVersion((version) => version + 1);
+      },
+    );
+  }
 
-  const comprehensiveTemplates = useMemo(() => {
-    return [...userComprehensiveTemplates, ...defaultComprehensiveTemplates];
-  }, [userComprehensiveTemplates]);
-
-  // Save comprehensive templates to localStorage
-  React.useEffect(() => {
-    try {
-      localStorage.setItem("imagePrinterComprehensiveTemplates", JSON.stringify(userComprehensiveTemplates));
-    } catch (error) {
-      console.error("Failed to save comprehensive templates:", error);
-    }
-  }, [userComprehensiveTemplates]);
+  // The controls list, read from the store rather than composed a second time
+  // here: one rule for both readers.
+  const comprehensiveTemplates = templateStore.current.read();
 
   // Update combined canvas dimensions when layout mode changes
   React.useEffect(() => {
@@ -531,17 +554,14 @@ setActiveState(prev => ({
         return;
       }
       try {
-        const qrDataUrl = await QRCode.toDataURL(url, {
-          errorCorrectionLevel: "H",
-          width: 100,
-        });
+        const qrDataUrl = await encodeQr(url, QR_DEFAULT_SIZE);
         setActiveState((prev) => {
           const newQrCode: QrCodeElement = {
             id: `qrcode-${prev.qrCodes.length}-${Date.now()}`,
             x: 100, // Default position
             y: 100, // Default position
             dataUrl: qrDataUrl,
-            size: 100, // Default size
+            size: QR_DEFAULT_SIZE, // Default size
           };
           return { ...prev, qrCodes: [...prev.qrCodes, newQrCode] };
         });
@@ -728,65 +748,74 @@ setActiveState(prev => ({
   );
 
   // Comprehensive template handlers
+  /**
+   * Store one saved template. The controls button and `imagePrinter.saveTemplate`
+   * both land here, so the list and its localStorage copy have one writer.
+   * Returns true when it replaced a template with the same name.
+   *
+   * The store is written before React state, so a caller that saves and then
+   * reads in the same tick — `listTemplates()`, or `apply({template})` — sees
+   * the name without waiting for a paint. The store's `onChange` saves the list
+   * and redraws it, so this cannot persist one list and show another.
+   */
+  const storeComprehensiveTemplate = useCallback(
+    (template: ComprehensiveTemplate): boolean =>
+      templateStore.current!.save(template),
+    [],
+  );
+
   const saveComprehensiveTemplate = useCallback(async (name: string) => {
-    if (!name) {
-      alert("Template name cannot be empty.");
+    const clean = name.trim();
+    // One name rule for this button and the page API: no blank name, no name
+    // that would shadow a built-in template.
+    const refused = templateNameError(
+      clean,
+      defaultComprehensiveTemplates.map((template) => template.name),
+    );
+    if (refused) {
+      alert(refused.replace(/^name: /, ""));
       return;
     }
-    
-    // Generate thumbnail from top-left editor or current active editor
-    const thumbnailDataUrl = await generateThumbnail(editorStates["top-left"]);
-    
-    // Strip out imageDataUrl to reduce size (images must be re-uploaded when loading)
-    const editorStatesWithoutImages: Record<string, EditorState> = {};
-    (Object.keys(editorStates) as Array<keyof typeof editorStates>).forEach((key) => {
-      const { imageDataUrl, ...rest } = editorStates[key];
-      editorStatesWithoutImages[key] = rest as EditorState;
-    });
-    
-    const newTemplate: ComprehensiveTemplate = {
-      name,
-      layoutMode,
-      canvasMargins,
-      editorStates: editorStatesWithoutImages as Record<"top-left" | "top-right" | "bottom-left" | "bottom-right", EditorState>,
-      thumbnailDataUrl,
-      createdAt: new Date().toISOString(),
-    };
-    
-    setUserComprehensiveTemplates((prev) => {
-      const existingIndex = prev.findIndex((t) => t.name === name);
-      if (existingIndex > -1) {
-        const updated = [...prev];
-        updated[existingIndex] = newTemplate;
-        return updated;
-      }
-      return [newTemplate, ...prev];
-    });
-  }, [layoutMode, canvasMargins, editorStates, setUserComprehensiveTemplates, generateThumbnail]);
+
+    // Build the thumbnail from the page as committed, and save the same page, so
+    // the preview and the saved settings cannot describe different pages.
+    const page = committedPage.current!.read();
+    const thumbnailDataUrl = await generateThumbnail(page.editorStates["top-left"]);
+    storeComprehensiveTemplate(
+      comprehensiveTemplateFrom(clean, page, { thumbnailDataUrl }),
+    );
+  }, [generateThumbnail, storeComprehensiveTemplate]);
 
   const loadComprehensiveTemplate = useCallback((template: ComprehensiveTemplate) => {
-    setLayoutMode(template.layoutMode);
-    setCanvasMargins(template.canvasMargins);
-    
-    // Ensure imageDataUrl is null for all editor states (images not saved in templates)
-    const restoredEditorStates: Record<string, EditorState> = {};
-    (Object.keys(template.editorStates) as Array<keyof typeof template.editorStates>).forEach((key) => {
-      restoredEditorStates[key] = {
-        ...template.editorStates[key],
-        imageDataUrl: null, // Images must be re-uploaded
-      };
-    });
-    
-    setEditorStates(restoredEditorStates as Record<"top-left" | "top-right" | "bottom-left" | "bottom-right", EditorState>);
-    
+    // A stored template is never validated: an older build, a hand-edited
+    // localStorage entry or a Drive copy can hold an unknown layout and no
+    // margins. `templatePageSettings` is the same check the spec API uses, so no
+    // `undefined` layout and no `undefined * multiplier` = NaN can reach the page
+    // or the print path.
+    const settings = templatePageSettings(template, layoutMode);
+
+    setLayoutMode(settings.layoutMode);
+    setCanvasMargins(settings.canvasMargins ?? canvasMargins);
+
+    // One rule for both paths: pageSpecApply.statesFromTemplate drops the
+    // pictures, which a template never stores, so this and the spec API cannot
+    // drift apart.
+    setEditorStates(statesFromTemplate(template));
+
     // Also update active editor if needed based on layout
-    if (template.layoutMode !== "current") {
+    if (settings.layoutMode !== "current") {
       setActiveEditor("top-left");
     }
-    
+
+    for (const warning of settings.warnings) {
+      console.warn(`[imagePrinter] ${warning}`);
+    }
+
     // Notify user that images need to be re-uploaded
-    alert(`Template "${template.name}" loaded. Please re-upload images as they are not saved in templates.`);
-  }, [setLayoutMode, setCanvasMargins, setEditorStates, setActiveEditor]);
+    const more =
+      settings.warnings.length > 0 ? `\n\n${settings.warnings.join("\n")}` : "";
+    alert(`Template "${template.name}" loaded. Please re-upload images as they are not saved in templates.${more}`);
+  }, [layoutMode, canvasMargins, setLayoutMode, setCanvasMargins, setEditorStates, setActiveEditor]);
 
   const deleteComprehensiveTemplate = useCallback((name: string) => {
     const isDefault = defaultComprehensiveTemplates.some((t) => t.name === name);
@@ -796,9 +825,11 @@ setActiveState(prev => ({
     }
 
     if (window.confirm(`Delete comprehensive template "${name}"?`)) {
-      setUserComprehensiveTemplates((prev) => prev.filter((t) => t.name !== name));
+      // Through the store, so the list the API reads, the list on screen and
+      // the list in localStorage lose the template in the same tick.
+      templateStore.current!.remove(name);
     }
-  }, [setUserComprehensiveTemplates]);
+  }, []);
 
   // High-resolution print preparation
   const preparePrintContent = useCallback(async () => {
@@ -969,13 +1000,27 @@ setActiveState(prev => ({
 
       const data = result.data;
 
-      // Restore layout mode and margins
-      if (data.layoutMode) setLayoutMode(data.layoutMode);
-      if (data.canvasMargins) setCanvasMargins(data.canvasMargins);
+      // Restore layout mode and margins. A Drive file can be old or damaged, so
+      // `savedPageSettings` is the same check the spec API uses: an unknown
+      // layout keeps the layout on screen and a bad margin side takes its
+      // default, instead of writing `undefined` into the page or `NaN` into the
+      // print path.
+      const settings = savedPageSettings(data, layoutMode);
+      setLayoutMode(settings.layoutMode);
+      if (settings.canvasMargins) setCanvasMargins(settings.canvasMargins);
+      for (const warning of settings.warnings) {
+        console.warn(`[imagePrinter] ${warning}`);
+      }
 
-      // Restore editor states (images included)
-      if (data.editorStates) {
-        setEditorStates(data.editorStates);
+      // Restore editor states (images included). A Drive file is never
+      // validated either, so the cards go through the same check a saved
+      // template gets: a missing card or a card without `texts`/`qrCodes`
+      // would otherwise reach the store, and `Editor.tsx` (`texts.map`) and
+      // `get()` (`stateToPageSpec`) would then throw for the rest of the
+      // session. A file with no cards at all leaves the page alone, the way a
+      // file with no margins does.
+      if (data.editorStates !== undefined) {
+        setEditorStates(statesFromSaved(data.editorStates));
       }
 
       setDriveStatus("idle");
@@ -984,7 +1029,125 @@ setActiveState(prev => ({
       setDriveStatus("error");
       throw err;
     }
+  }, [layoutMode]);
+
+  // ---- Page spec API: set template + settings + images + text in one call ----
+  // One controller per apply. A newer apply aborts the downloads the older one
+  // still waits for, so a superseded call cannot hold the panel open.
+  const inlineAbort = useRef<AbortController | null>(null);
+
+  // Ticket counter: only the newest apply call may write the page.
+  const applySequence = useRef(createApplySequence());
+
+  const applyPageSpec = useCallback(
+    async (input: unknown): Promise<ApplyResult> => {
+      // The newer call wins, so stop the downloads the older one waits for.
+      inlineAbort.current?.abort();
+      const abort = new AbortController();
+      inlineAbort.current = abort;
+
+      const result = await applyToCommittedPage(
+        committedPage.current!,
+        applySequence.current,
+        input,
+        {
+          // Read at call time, so a template saved in this tick can be named.
+          // The render closure missed a save that had not been painted yet.
+          templates: templateStore.current!.read(),
+          initialEditorState,
+          inlineImage: (source, warnings) =>
+            inlineImageAsDataUrl(source, warnings, { signal: abort.signal }),
+          encodeQr,
+          idPrefix: `api-${Date.now()}`,
+        },
+        // The store is written first and synchronously, so the next call in
+        // this tick reads the page this commit made. It merges against the page
+        // on screen, which keeps an edit the user made while the images were
+        // downloading — the layout as well as the cards and the margins.
+        //
+        // `commitPageToApp` also drops the share-link notice: it states what
+        // the last apply did, so "The page was not changed" cannot stay on
+        // screen over a page that just changed. A call that writes nothing
+        // never reaches here, so its notice keeps its truth.
+        (next) =>
+          commitPageToApp(next, {
+            setLayoutMode,
+            setCanvasMargins,
+            setEditorStates,
+            setActiveEditor,
+            clearNotice: () => setSpecNotice(null),
+          }),
+      );
+
+      console.info("[imagePrinter] apply", result);
+      return result;
+    },
+    [],
+  );
+
+  const currentSpec = useCallback(
+    () => stateToPageSpec(committedPage.current!.read()),
+    [],
+  );
+
+  const buildSpecUrl = useCallback(
+    (spec: unknown) => buildSpecLink(window.location.href, spec),
+    [],
+  );
+
+  // Expose the API on window so a model, a script, or a console can drive it.
+  //
+  // The handle is built once and every method reads the state through a ref.
+  // A caller can cache it — `const p = window.imagePrinter` — and the second
+  // call still sees the layout the first call set. A handle rebuilt per render
+  // closed over one render's layout, so `apply({template})` then
+  // `apply({images})` through the same reference mapped the pictures onto the
+  // old layout.
+  const readPageApiState = useCallback(
+    (): PageApiState => ({
+      apply: applyPageSpec,
+      get: currentSpec,
+      page: () => committedPage.current!.read(),
+      href: () => window.location.href,
+      // The templates come from the store, so a save is visible in that tick.
+      ...templateApiState(templateStore.current!),
+    }),
+    [applyPageSpec, currentSpec],
+  );
+  const latestApiState = useRef(readPageApiState);
+  latestApiState.current = readPageApiState;
+
+  const apiHandle = useRef<ImagePrinterApi | null>(null);
+  if (!apiHandle.current) {
+    apiHandle.current = createImagePrinterApi(() => latestApiState.current());
+  }
+
+  useEffect(() => {
+    // Install and uninstall live in `appWiring.ts`, so a unit test can call
+    // them without mounting App.
+    return installImagePrinter(
+      window as unknown as Record<string, unknown>,
+      () => apiHandle.current,
+    );
   }, []);
+
+  // Load a page spec from the URL once, so a shared link opens ready to print.
+  // The decision (nothing / inline / remote / broken) comes from
+  // `specSourceFor`, which is unit-tested; the remote load and its deadline come
+  // from `loadRemoteSpec`. This effect only acts on the answer, and every
+  // failure it can see goes to `specNotice`, so the panel can show it.
+  //
+  // Nothing here may reject. A spec that applies badly comes back as a notice,
+  // and a spec that throws is turned into a notice by `applyBootstrappedSpec`;
+  // the final `catch` covers the load itself, so a broken link is always visible.
+  const urlSpecLoaded = useRef(false);
+  useEffect(() => {
+    if (urlSpecLoaded.current) return;
+    urlSpecLoaded.current = true;
+    // The whole step is `bootstrapFromSearch`, which never rejects and reports
+    // every failure through `setSpecNotice`.
+    void bootstrapFromSearch(window.location.search, applyPageSpec, setSpecNotice);
+  }, [applyPageSpec]);
 
   const handlePrint = useReactToPrint({
     contentRef: printContentRef,
@@ -1403,6 +1566,14 @@ setActiveState(prev => ({
           onListDriveSlots={handleListDriveSlots}
           onSetLoadSlot={(name: string) => { lastLoadedSlotRef.current = name; }}
           driveStatus={driveStatus}
+        />
+        <SpecPanel
+          onApply={applyPageSpec}
+          getCurrentSpec={currentSpec}
+          buildUrl={buildSpecUrl}
+          helpText={API_HELP}
+          notice={specNotice}
+          onDismissNotice={() => setSpecNotice(null)}
         />
       </div>
       <div className="editor-panel" ref={editorPanelRef}>
