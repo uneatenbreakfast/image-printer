@@ -5,6 +5,7 @@ const LS_KEY_SA = "imagePrinter.serviceAccountJson";
 const LS_KEY_FILE_ID = "imagePrinter.driveFileId";
 const SCOPE = "https://www.googleapis.com/auth/drive";
 import { extractSlots, mergeSlotIntoPayload, makeSlotState } from "./driveSlots";
+import { base64UrlEncode } from "./base64url";
 
 // Default working Drive file ID (prefilled when none stored in localStorage)
 const DEFAULT_FILE_ID = "1Sf7TYXBT7Oghfms4U3diKjzRvjvDY2Ge";
@@ -50,11 +51,6 @@ export function getDriveFileId(): string {
 
 export function setDriveFileId(id: string) {
   localStorage.setItem(LS_KEY_FILE_ID, id.trim());
-}
-
-function base64UrlEncode(bytes: Uint8Array | string): string {
-  const s = typeof bytes === "string" ? bytes : String.fromCharCode(...bytes);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function textEncode(s: string): ArrayBuffer {

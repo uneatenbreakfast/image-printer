@@ -267,6 +267,24 @@ describe("spec URL transport", () => {
     );
   });
 
+  it("round-trips every padding remainder with no unsafe characters", () => {
+    // The codec is shared from src/base64url.ts; pageSpec must not grow a
+    // private copy again. A copy with different padding math breaks on some
+    // lengths only, so walk enough JSON lengths to hit all three remainders of
+    // unpadded base64 (0, 2 and 3), and check padded input still opens.
+    const seen = new Set<number>();
+    for (let length = 1; length <= 12; length += 1) {
+      const spec = { t: "x".repeat(length) };
+      const param = encodeSpecParam(spec);
+      seen.add(param.length % 4);
+      expect(param).not.toMatch(/[+/=]/);
+      expect(decodeSpecParam(param).value).toEqual(spec);
+      const padding = "=".repeat((4 - (param.length % 4)) % 4);
+      expect(decodeSpecParam(`${param}${padding}`).value).toEqual(spec);
+    }
+    expect([...seen].sort()).toEqual([0, 2, 3]);
+  });
+
   it("reports a broken param", () => {
     expect(decodeSpecParam("!!!not-base64!!!").error).toContain("base64url");
   });

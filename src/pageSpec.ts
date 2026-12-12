@@ -17,6 +17,7 @@ import type {
   TextElement,
 } from "./types";
 import { ALL_SLOTS, LIMITS } from "./types";
+import { base64UrlDecode, base64UrlEncode } from "./base64url";
 
 export const LAYOUT_MODES: LayoutMode[] = [
   "current",
@@ -734,33 +735,17 @@ export function stateToPageSpec(input: {
 // ---- URL transport -------------------------------------------------------
 // A spec can travel in the URL so an LLM only needs to hand over one link.
 // Query name: page=<base64url(JSON)> or specUrl=<https URL to JSON>.
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function fromBase64Url(value: string): Uint8Array {
-  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
+// The codec itself lives in ./base64url, shared with the Drive and key-link
+// paths, so this file must not grow a second copy of the conversion.
 
 export function encodeSpecParam(spec: unknown): string {
   const json = JSON.stringify(spec);
-  return toBase64Url(new TextEncoder().encode(json));
+  return base64UrlEncode(new TextEncoder().encode(json));
 }
 
 export function decodeSpecParam(param: string): { value?: unknown; error?: string } {
   try {
-    const json = new TextDecoder().decode(fromBase64Url(param.trim()));
+    const json = new TextDecoder().decode(base64UrlDecode(param.trim()));
     return { value: JSON.parse(json) };
   } catch {
     return { error: "page: value is not base64url-encoded JSON" };

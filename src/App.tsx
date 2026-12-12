@@ -9,7 +9,9 @@ import {
   imagePrinterTemplatesDefault,
   imagePrinterComprehensiveTemplatesDefaults
 } from "./defaultTemplates";
-import { driveReadSlot, driveWriteSlot, driveListSlots } from "./drive";
+import { driveReadSlot, driveWriteSlot, driveListSlots, setServiceAccount, setDriveFileId } from "./drive";
+import KeyLinkUnlock from "./components/KeyLinkUnlock";
+import { parseKeyLink, type KeyLinkPayload } from "./keyLink";
 import {
   INITIAL_EDITOR_STATE,
   type ComprehensiveTemplate,
@@ -47,6 +49,16 @@ import {
 } from "./appWiring";
 import SpecPanel from "./components/SpecPanel";
 import { createTemplateStore, type TemplateStore } from "./templateStore";
+import {
+  KEY_LINK_IDLE,
+  dismissKeyLink,
+  keyLinkAfterUnlock,
+  keyLinkPromptVisible,
+  keyLinkReopenVisible,
+  keyLinkSessionForLink,
+  reopenKeyLink,
+  type KeyLinkSession,
+} from "./keyLinkSession";
 
 const PRINT_ASPECT_RATIO_WIDTH = 600;
 const PRINT_ASPECT_RATIO_HEIGHT = 400;
@@ -118,6 +130,38 @@ function App() {
   // with this message, so a broken `?page=` value or a dead `?specUrl=` host is
   // visible to the person who opened the link, not only in the console.
   const [specNotice, setSpecNotice] = useState<string | null>(null);
+  // ---- Encrypted key links (#k=...) ----
+  const [keyLinkSession, setKeyLinkSession] = useState<KeyLinkSession>(KEY_LINK_IDLE);
+  const [keyLinkError, setKeyLinkError] = useState("");
+  // Bumped when a key link writes the stored Drive settings, so the panel re-reads them.
+  const [driveConfigVersion, setDriveConfigVersion] = useState(0);
+
+  /** Read the fragment now. Runs at mount and on every hash or history change. */
+  const readKeyLinkFromHash = useCallback(() => {
+    try {
+      setKeyLinkSession(keyLinkSessionForLink(parseKeyLink(window.location.hash)));
+      setKeyLinkError("");
+    } catch (e) {
+      setKeyLinkSession(KEY_LINK_IDLE);
+      setKeyLinkError(e instanceof Error && e.message ? e.message : "This key link is damaged.");
+    }
+  }, []);
+
+  // A pasted link is a same-document navigation: no reload, so `hashchange`
+  // must be listened for or the prompt never shows in an open tab.
+  useLayoutEffect(() => {
+    readKeyLinkFromHash();
+    window.addEventListener("hashchange", readKeyLinkFromHash);
+    window.addEventListener("popstate", readKeyLinkFromHash);
+    return () => {
+      window.removeEventListener("hashchange", readKeyLinkFromHash);
+      window.removeEventListener("popstate", readKeyLinkFromHash);
+    };
+  }, [readKeyLinkFromHash]);
+
+  const clearKeyLinkHash = useCallback(() => {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, []);
 
   // Browser fullscreen state + toggle
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1148,6 +1192,46 @@ setActiveState(prev => ({
     // every failure through `setSpecNotice`.
     void bootstrapFromSearch(window.location.search, applyPageSpec, setSpecNotice);
   }, [applyPageSpec]);
+  /** Save an unlocked key, restore its Drive file ID, then open its slot. */
+  const applyKeyLink = useCallback(
+    (keyJson: string, payload: KeyLinkPayload) => {
+      const saved = setServiceAccount(keyJson);
+      // The fragment is the only copy of the link: clear it on success only.
+      const outcome = keyLinkAfterUnlock(keyLinkSessionForLink(payload), saved.ok);
+      setKeyLinkSession(outcome.session);
+      if (outcome.clearHash) clearKeyLinkHash();
+      if (!saved.ok) {
+        setKeyLinkError(saved.error || "Could not save the key. The link is still in the address bar.");
+        return;
+      }
+      if (payload.fileId) setDriveFileId(payload.fileId);
+      if (payload.slot) lastLoadedSlotRef.current = payload.slot;
+      setDriveConfigVersion((v) => v + 1);
+      setKeyLinkError("");
+      if (payload.slot) {
+        void handleLoadFromDrive()
+          .then((result) => {
+            if (!result.saved) {
+              setKeyLinkError(`Drive slot "${payload.slot}" did not load. Check the key and the file ID.`);
+            }
+          })
+          .catch((e) => {
+            const message = e instanceof Error && e.message ? e.message : "Unknown error.";
+            setKeyLinkError(`Drive slot "${payload.slot}" did not load: ${message}`);
+          });
+      }
+    },
+    [clearKeyLinkHash, handleLoadFromDrive]
+  );
+
+  /** "Not now" keeps the link: the payload and the address bar stay, so the prompt can reopen. */
+  const dismissKeyLinkPrompt = useCallback(() => {
+    setKeyLinkSession((current) => dismissKeyLink(current));
+  }, []);
+
+  const reopenKeyLinkPrompt = useCallback(() => {
+    setKeyLinkSession((current) => reopenKeyLink(current));
+  }, []);
 
   const handlePrint = useReactToPrint({
     contentRef: printContentRef,
@@ -1566,6 +1650,7 @@ setActiveState(prev => ({
           onListDriveSlots={handleListDriveSlots}
           onSetLoadSlot={(name: string) => { lastLoadedSlotRef.current = name; }}
           driveStatus={driveStatus}
+          driveConfigVersion={driveConfigVersion}
         />
         <SpecPanel
           onApply={applyPageSpec}
@@ -1611,6 +1696,57 @@ setActiveState(prev => ({
           </div>
         </div>
       </div>
+      {keyLinkSession.payload && keyLinkPromptVisible(keyLinkSession) && (
+        <KeyLinkUnlock
+          payload={keyLinkSession.payload}
+          onUnlocked={applyKeyLink}
+          onDismiss={dismissKeyLinkPrompt}
+        />
+      )}
+      {keyLinkReopenVisible(keyLinkSession) && (
+        <button
+          data-testid="key-link-reopen"
+          onClick={reopenKeyLinkPrompt}
+          style={{
+            position: "fixed",
+            left: "16px",
+            bottom: "24px",
+            background: "#1f6feb",
+            color: "#fff",
+            border: "none",
+            borderRadius: "6px",
+            padding: "10px 14px",
+            fontSize: "0.9em",
+            cursor: "pointer",
+            zIndex: 2001,
+          }}
+        >
+          Unlock key link
+        </button>
+      )}
+      {keyLinkError && (
+        <div
+          role="alert"
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: "24px",
+            transform: "translateX(-50%)",
+            background: "#7f1d1d",
+            color: "#fff",
+            padding: "10px 14px",
+            borderRadius: "6px",
+            fontSize: "0.9em",
+            zIndex: 2001,
+            display: "flex",
+            gap: "10px",
+            alignItems: "center",
+          }}
+        >
+          <span>{keyLinkError}</span>
+          <button onClick={() => setKeyLinkError("")}>Dismiss</button>
+        </div>
+      )}
     </div>
   );
 }

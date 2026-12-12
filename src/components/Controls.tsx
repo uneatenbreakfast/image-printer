@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import type { ChangeEvent } from 'react';
 import { SketchPicker } from 'react-color';
 import {
@@ -14,6 +14,7 @@ import type {
   Template,
 } from '../types';
 import { LIMITS } from '../types';
+import KeyLinkCreator from './KeyLinkCreator';
 
 interface ControlsProps {
   onImageUpload: (imageDataUrl: string) => void;
@@ -71,6 +72,8 @@ interface ControlsProps {
   onListDriveSlots?: () => Promise<{ ok: boolean; slots: { name: string; savedAt?: string }[]; error?: string }>;
   onSetLoadSlot?: (name: string) => void;
   driveStatus: "idle" | "saving" | "loading" | "error";
+  /** Changes when a key link writes the stored Drive settings. */
+  driveConfigVersion: number;
 }
 
 const Controls: React.FC<ControlsProps> = ({
@@ -121,6 +124,7 @@ const Controls: React.FC<ControlsProps> = ({
   onListDriveSlots,
   onSetLoadSlot,
   driveStatus,
+  driveConfigVersion,
 }) => {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     layout: true,
@@ -159,6 +163,10 @@ const Controls: React.FC<ControlsProps> = ({
   const [showDriveConfig, setShowDriveConfig] = useState<boolean>(!getServiceAccount());
   const [saJsonInput, setSaJsonInput] = useState<string>('');
   const [fileIdInput, setFileIdInput] = useState<string>(getDriveFileId());
+  // A key link can write the stored file ID while this panel is mounted.
+  useEffect(() => {
+    setFileIdInput(getDriveFileId());
+  }, [driveConfigVersion]);
   const [configMsg, setConfigMsg] = useState<string>('');
   const [saveSlotName, setSaveSlotName] = useState<string>(
     localStorage.getItem('imagePrinter.lastSaveSlot') || 'default'
@@ -291,6 +299,7 @@ const Controls: React.FC<ControlsProps> = ({
                       {configMsg}
                     </div>
                   )}
+                  {getServiceAccount() && <KeyLinkCreator slotName={saveSlotName} />}
                 </div>
               )}
             </div>
